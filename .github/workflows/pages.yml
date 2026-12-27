@@ -30,6 +30,7 @@ jobs:
           bun run check
           mkdir site
           cp Play.html site/index.html
+          cp demo/og.png site/
       - name: Publish static files
         working-directory: rts-movement
         env:

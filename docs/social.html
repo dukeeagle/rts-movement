@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>rts-movement and rts-base social cards</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #fbf3e0; }
+  body { width: 1200px; }
+  section { width: 1200px; height: 630px; overflow: hidden; position: relative; }
+  section svg { display: block; width: 1200px; height: 630px; }
+  iframe { position: absolute; left: 0; top: 0; width: 0; height: 0; border: 0; visibility: hidden; }
+</style>
+</head>
+<body>
+<section id="movement" aria-label="rts-movement"></section>
+<section id="base" aria-label="rts-base"></section>
+
+<script>
+"use strict";
+// Serve docs/ over HTTP. The models, lighting and projection live in banners.html;
+// paint() is handed to that page as source, so it runs beside them and returns two SVGs.
+// <html data-ready="true"> is set once both cards are in place.
+function paint() {
+  const WIDE = 1200, TALL = 630, CX = 600, EDGE = 20;
+  const GOLD = "#c99a3f", INK = "#1b46ae";
+
+  /* ---------- forced perspective: every figure gets its own scale ---------- */
+  // At Z = 0 the floor meets the masonry, at screen height `foot` and `scale` pixels a unit.
+  function stage(horizon, foot, scale) {
+    const h = (foot - horizon) / scale, depth = h / SE, f = depth * scale;
+    const at = (X, Z) => {
+      const s = f / (depth - Z);
+      return { x: CX + X * s, y: horizon + h * s, s };
+    };
+    return { at, flat: (X, Z) => { const p = at(X, Z); return [p.x, p.y]; } };
+  }
+
+  function paving(st, from, to, course) {
+    let svg = "", light = "", dark = "";
+    const quad = (x, z, w, d) => path([st.flat(x, z), st.flat(x + w, z), st.flat(x + w, z + d), st.flat(x, z + d)]);
+    for (let z = from; z < to; z += course)
+      for (let x = -6 - rand(); x < 6;) {
+        const w = course * (1.3 + rand() * 1.1), k = rand() * 20 - 11, warm = rand() * 12, g = 0.008;
+        const a = st.at(x, z + course), b = st.at(x + w, z + course);
+        if (b.x > -80 && a.x < WIDE + 80) {
+          const tint = [229 + k, 208 + k - warm * 0.3, 166 + k - warm].map(Math.round);
+          svg += `<path d="${quad(x + g, z + g, w - 2 * g, course - 2 * g)}" fill="rgb(${tint})"/>`;
+          light += quad(x + g, z + g, w - 2 * g, 0.012) + quad(x + g, z + g, 0.01, course - 2 * g);
+          dark += quad(x + g, z + course - 0.028, w - 2 * g, 0.02);
+        }
+        x += w;
+      }
+    let chipsA = "", chipsB = "";
+    for (let i = 0; i < 1300; i++) {
+      const p = st.at(rand() * 9 - 4.5, from + rand() * (to - from)), l = p.s * (0.006 + rand() * 0.016);
+      if (p.x < 0 || p.x > WIDE) continue;
+      const d = `M${num(p.x)} ${num(p.y)}l${num(l)} ${num(l * 0.16)}`;
+      if (rand() < 0.5) chipsA += d; else chipsB += d;
+    }
+    return svg + `<path d="${light}" fill="#fff8e2" opacity=".6"/><path d="${dark}" fill="#5b4320" opacity=".16"/>` +
+      `<path d="${chipsA}" stroke="#fffaea" stroke-width="1.3" opacity=".6"/>` +
+      `<path d="${chipsB}" stroke="#5a4220" stroke-width="1.2" opacity=".22"/>`;
+  }
+
+  function company(st, units) {
+    let troops = "", shade = "", contact = "", rings = "";
+    for (const a of units) a.p = st.at(a.X, a.Z);
+    units.sort((a, b) => a.p.y - b.p.y);
+    for (const a of units) {
+      const { x, y, s } = a.p, v = new View(s, x, y, 0), O = [0, 0, 0];
+      const model = a.flag ? standard(ID)
+        : (a.horse ? knight : swordsman)(O, a.h || 0, a.walk || 0, a.phase || 0, a.look || 0);
+      const oval = (r, extra) =>
+        `<ellipse cx="${num(x)}" cy="${num(y)}" rx="${num(r * s)}" ry="${num(r * s * SE)}" ${extra}/>`;
+      troops += draw(v, model);
+      shade += shadow(v, model);
+      contact += oval(a.horse ? 0.38 : a.flag ? 0.2 : 0.28, "");
+      if (a.ring) {
+        const r = a.horse ? 0.37 : 0.32;
+        rings += oval(r, `fill="#4dffab" fill-opacity=".38" stroke="#12382a" stroke-width="${num(0.075 * s)}"`) +
+          oval(r, `fill="none" stroke="#3df29d" stroke-width="${num(0.044 * s)}"`) +
+          oval(r + 0.004, `fill="none" stroke="#d6ffe9" stroke-width="${num(0.009 * s)}"`);
+      }
+    }
+    return { troops, shade, contact, rings };
+  }
+
+  function tower(model, x, z, hung) {
+    const { solid, banner } = mason(model, ID);
+    solid(octagon, x, 0, z, 1.0, 0.13, 1.0, PLINTH);
+    solid(octagon, x, 0.13, z, 0.92, 1.12, 0.92, STONE);
+    for (const y of [0.42, 0.78]) solid(octagon, x, y, z, 0.932, 0.018, 0.932, PLINTH);
+    solid(taper, x, 1.2, z, 1.04, 0.12, 1.04, PLINTH);
+    solid(octagon, x, 1.32, z, 1.07, 0.07, 1.07, COPING);
+    solid(octagon, x, 1.375, z, 1.13, 0.028, 1.13, BRASS);
+    solid(spire, x, 1.4, z, 1.12, 0.54, 1.12, BLUE);
+    solid(ball, x, 1.9, z, 0.075, 0.075, 0.075, BRASS);
+    if (hung) banner(x, 1.06, z + 0.437, 0.32, 0.66);
+  }
+
+  /* ---------- page furniture ---------- */
+  function sunburst(y) {
+    let d = "";
+    for (let i = 0; i < 22; i++) {
+      const a = Math.PI * (1 + (i + 0.28) / 22), b = Math.PI * (1 + (i + 0.72) / 22);
+      d += path([[CX, y], [CX + Math.cos(a) * 900, y + Math.sin(a) * 900], [CX + Math.cos(b) * 900, y + Math.sin(b) * 900]]);
+    }
+    return d;
+  }
+  function border(u) {
+    const e = EDGE, r = WIDE - e, b = TALL - e;
+    let s = `<path d="M0 0H${WIDE}V${TALL}H0ZM${e} ${e}V${b}H${r}V${e}Z" fill="url(#${u("cobalt")})" fill-rule="evenodd"/>` +
+      `<rect x="2.500" y="2.500" width="${WIDE - 5}" height="${TALL - 5}" fill="none" stroke="url(#${u("gold")})" stroke-width="2.500"/>` +
+      `<rect x="10.500" y="10.500" width="${WIDE - 21}" height="${TALL - 21}" fill="none" stroke="#e6c477" stroke-width="3" stroke-linecap="round" stroke-dasharray="0 13"/>` +
+      `<rect x="${e}" y="${e}" width="${r - e}" height="${b - e}" fill="none" stroke="#5b390f" stroke-width="7"/>` +
+      `<rect x="${e}" y="${e}" width="${r - e}" height="${b - e}" fill="none" stroke="url(#${u("gold")})" stroke-width="4.500"/>` +
+      `<rect x="${e + 7}" y="${e + 7}" width="${r - e - 14}" height="${b - e - 14}" fill="none" stroke="#a47a35" stroke-width="1"/>`;
+    for (const x of [e + 1, r - 1]) for (const y of [e + 1, b - 1])
+      s += lozenge(x, y, 20, "#5b390f") + lozenge(x, y, 17.5, GOLD) + lozenge(x, y, 12.5, "#f7ecd2") + lozenge(x, y, 8, "#1b4dc4");
+    return s;
+  }
+  // The parent page sizes each name to data-fit once its own font is measurable.
+  function lettering(name, baseline, fit) {
+    const t = (dy, extra) => `<text x="${CX}" y="${baseline + dy}" text-anchor="middle" data-fit="${fit}" font-size="96" ${extra}>${name}</text>`;
+    return `<g font-family="'Iowan Old Style','Palatino Linotype',Palatino,'Book Antiqua',Georgia,serif" font-weight="700" letter-spacing="-1.5">` +
+      t(0, 'fill="none" stroke="#fff8e6" stroke-width="13" stroke-linejoin="round" opacity=".62"') +
+      t(3, `fill="${GOLD}"`) + t(0, 'fill="#24160c"') + "</g>";
+  }
+
+  function card(name, p) {
+    const u = n => `og-${name}-${n}`, page = `x="0" y="0" width="${WIDE}" height="${TALL}"`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDE}" height="${TALL}" viewBox="0 0 ${WIDE} ${TALL}" role="img" aria-label="${name}">
+    <defs>
+      <radialGradient id="${u("sky")}" gradientUnits="userSpaceOnUse" cx="600" cy="110" r="720">
+        <stop offset="0" stop-color="#fffbee"/><stop offset=".45" stop-color="#f9ebc9"/><stop offset="1" stop-color="#dfbd7c"/>
+      </radialGradient>
+      <radialGradient id="${u("rays")}" gradientUnits="userSpaceOnUse" cx="600" cy="${p.foot}" r="760">
+        <stop offset=".2" stop-color="#d79a2b" stop-opacity=".34"/><stop offset="1" stop-color="#d79a2b" stop-opacity=".1"/>
+      </radialGradient>
+      <radialGradient id="${u("glow")}"><stop offset="0" stop-color="#fffbee"/><stop offset=".55" stop-color="#fffbee" stop-opacity=".72"/><stop offset="1" stop-color="#fffbee" stop-opacity="0"/></radialGradient>
+      <radialGradient id="${u("lamp")}"><stop offset="0" stop-color="#fff6d8" stop-opacity=".72"/><stop offset="1" stop-color="#fff6d8" stop-opacity="0"/></radialGradient>
+      <radialGradient id="${u("vignette")}" gradientUnits="userSpaceOnUse" cx="600" cy="330" r="760">
+        <stop offset=".45" stop-color="#6b3b0c" stop-opacity="0"/><stop offset="1" stop-color="#5a2e08" stop-opacity=".5"/>
+      </radialGradient>
+      <linearGradient id="${u("cobalt")}" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#2a5fdd"/><stop offset=".5" stop-color="#173fa8"/><stop offset="1" stop-color="#112a70"/>
+      </linearGradient>
+      <linearGradient id="${u("gold")}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${WIDE}" y2="${TALL}">
+        <stop offset="0" stop-color="#fbe6a6"/><stop offset=".25" stop-color="#c8922f"/><stop offset=".5" stop-color="#f6dc93"/><stop offset=".75" stop-color="#b57d22"/><stop offset="1" stop-color="#efcb74"/>
+      </linearGradient>
+      <clipPath id="${u("window")}"><rect x="${EDGE}" y="${EDGE}" width="${WIDE - 2 * EDGE}" height="${TALL - 2 * EDGE}"/></clipPath>
+      <filter id="${u("soft")}" filterUnits="userSpaceOnUse" ${page}><feGaussianBlur stdDeviation="1.800"/></filter>
+      <filter id="${u("pool")}" filterUnits="userSpaceOnUse" ${page}><feGaussianBlur stdDeviation="8"/></filter>
+      <filter id="${u("grain")}" filterUnits="userSpaceOnUse" ${page}>
+        <feTurbulence type="fractalNoise" baseFrequency=".75" numOctaves="2" seed="7"/>
+        <feColorMatrix values="0 0 0 0 .32  0 0 0 0 .19  0 0 0 0 .06  1.300 0 0 0 -.52"/>
+      </filter>
+      <filter id="${u("stain")}" filterUnits="userSpaceOnUse" ${page}>
+        <feTurbulence type="fractalNoise" baseFrequency=".009 .014" numOctaves="4" seed="12"/>
+        <feColorMatrix values="0 0 0 0 .62  0 0 0 0 .38  0 0 0 0 .1  2.200 0 0 0 -.95"/>
+      </filter>
+    </defs>
+    <g clip-path="url(#${u("window")})">
+      <rect ${page} fill="url(#${u("sky")})"/>
+      <path d="${sunburst(p.foot)}" fill="url(#${u("rays")})"/>
+      <rect ${page} filter="url(#${u("stain")})" opacity=".5"/>
+      <g opacity=".4">${p.far || ""}</g>
+      <rect x="0" y="${p.foot - 40}" width="${WIDE}" height="${TALL}" fill="#a98c58"/>
+      ${p.floor}
+      <ellipse cx="${p.lamp[0]}" cy="${p.lamp[1]}" rx="${p.lamp[2]}" ry="${p.lamp[3]}" fill="url(#${u("lamp")})"/>
+      ${p.stone}
+      <rect x="-20" y="${p.foot - 5}" width="${WIDE + 40}" height="17" fill="#3d2208" opacity=".34" filter="url(#${u("pool")})"/>
+      <rect ${page} fill="url(#${u("vignette")})"/>
+      <ellipse cx="600" cy="88" rx="430" ry="88" fill="url(#${u("glow")})"/>
+      ${p.inlay || ""}
+      <rect ${page} filter="url(#${u("grain")})" opacity=".55"/>
+      <g fill="#3d2208" opacity=".34" filter="url(#${u("pool")})">${p.contact}</g>
+      <g fill="#3d2208" opacity=".42" filter="url(#${u("soft")})">${p.shade}</g>
+    </g>
+    ${border(u)}
+    <g opacity=".55" filter="url(#${u("pool")})">${p.rings}</g>
+    ${p.rings}
+    ${p.troops}
+    ${p.over ? p.over(u) : ""}
+    ${p.title}
+  </svg>`;
+  }
+
+  /* ---------- I. The chosen squad, and the flag they are bound for ---------- */
+  function movement() {
+    seed = 81;
+    const FOOT = 290, st = stage(51, FOOT, 140);
+    const floor = paving(st, -0.4, 2.1, 0.3);
+
+    const wall = [], yard = mason(wall, ID);
+    yard.curtain(-4.6, 4.6, 0.6, 0.4, 21, 0.15);
+    for (const x of [-4.05, -2, 0, 4.05]) yard.banner(x, 0.54, 0.025, 0.32, 0.46);
+    for (const k of [-1, 1]) tower(wall, k * 3.02, 0.02, true);
+
+    const units = [], pick = (X, Z, horse, phase, look) =>
+      units.push({ X, Z, horse, phase, look, h: horse ? 0.88 : 0.72, walk: 0.85, ring: true });
+    pick(-1.13, 0.92, false, 0.35, 0.1);
+    pick(-0.48, 0.92, false, 3.5, -0.25);
+    pick(0.17, 0.92, false, 0.6, 0.1);
+    pick(-0.78, 1.27, true, 0.5, -0.3);
+    pick(0.06, 1.27, true, 1.35, -0.15);
+    pick(-0.793, 1.55, false, 3.4, -0.3);
+    pick(-0.314, 1.56, false, 0.3, -0.1);
+    pick(0.166, 1.55, false, 3.7, -0.3);
+    // Not under the box, so not under orders.
+    for (const [X, Z, horse, h, look] of [
+      [-1.98, 0.92, false, 0.35, 0.3], [-2.58, 0.98, false, 0.2, 0.2], [-1.76, 1.4, true, 0.6, 0.2],
+      [-1.6, 1.74, false, 0.4, 0.35], [2.08, 0.86, false, -0.35, -0.2], [2.68, 0.94, false, -0.3, -0.3],
+      [1.98, 1.45, true, -0.62, -0.25]])
+      units.push({ X, Z, horse, h, look });
+    units.push({ X: 1.312, Z: 1.213, flag: true });
+
+    // The goal, inlaid in the paving.
+    const disc = r => path(Array.from({ length: 72 }, (_, i) => {
+      const t = i / 36 * Math.PI;
+      return st.flat(1.24 + Math.cos(t) * r, 1.3 + Math.sin(t) * r);
+    }));
+    let inlay = `<path d="${disc(0.33)}" fill="#fff3cf" fill-opacity=".75" stroke="${GOLD}" stroke-width="4"/>` +
+      `<path d="${disc(0.28)}" fill="#2a5bd4" fill-opacity=".24" stroke="${INK}" stroke-width="6"/>` +
+      `<path d="${disc(0.2)}" fill="none" stroke="${INK}" stroke-width="2"/>`;
+
+    // The order: a ribbon laid on the ground, so it swells towards the viewer.
+    const P = [[0.25, 1.5], [0.52, 1.72], [1.0, 1.82], [1.17, 1.60]], line = [];
+    let length = 0;
+    for (let i = 0; i <= 240; i++) {
+      const t = i / 240, n = 1 - t;
+      const p = [0, 1].map(c => n * n * n * P[0][c] + 3 * n * n * t * P[1][c] + 3 * n * t * t * P[2][c] + t * t * t * P[3][c]);
+      if (i) length += Math.hypot(p[0] - line[i - 1].p[0], p[1] - line[i - 1].p[1]);
+      line.push({ p, l: length });
+    }
+    line.forEach((q, i) => {
+      const a = line[Math.max(0, i - 1)].p, b = line[Math.min(240, i + 1)].p, l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      q.t = [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+    });
+    const off = (q, k) => st.flat(q.p[0] - q.t[1] * k, q.p[1] + q.t[0] * k);
+    const ribbon = (from, to, r) => {
+      const part = line.filter(q => q.l >= from && q.l <= to);
+      return part.length < 2 ? "" : path([...part.map(q => off(q, r)), ...part.reverse().map(q => off(q, -r))]);
+    };
+    const neck = length - 0.15;
+    let dashes = "";
+    for (let l = neck; l > 0; l -= 0.135) dashes += ribbon(Math.max(0, l - 0.088), l, 0.03);
+    const barb = line.find(q => q.l >= neck), tip = line[240];
+    const arrow = path([off(barb, 0.085), st.flat(...tip.p), off(barb, -0.085)]);
+    inlay += `<path d="${ribbon(0, neck, 0.05)}" fill="#fff3cf" opacity=".85"/>` +
+      `<path d="${arrow}" fill="#fff3cf" stroke="#fff3cf" stroke-width="11" stroke-linejoin="round" opacity=".9"/>` +
+      `<path d="${dashes}${arrow}" fill="${INK}" stroke="${INK}" stroke-width="2" stroke-linejoin="round"/>`;
+
+    // The drag box that chose them.
+    const [l, t, r, b] = [292, 212, 738, 572], c = 38;
+    const corners = `M${l} ${t + c}V${t}H${l + c}M${r - c} ${t}H${r}V${t + c}M${r} ${b - c}V${b}H${r - c}M${l + c} ${b}H${l}V${b - c}`;
+    const over = u => `<rect x="${l}" y="${t}" width="${r - l}" height="${b - t}" fill="#ffc33e" fill-opacity=".09" stroke="#6b3f0c" stroke-width="5"/>` +
+      `<rect x="${l}" y="${t}" width="${r - l}" height="${b - t}" fill="none" stroke="#ffcf57" stroke-width="2.600"/>` +
+      `<path d="${corners}" fill="none" stroke="#6b3f0c" stroke-width="13" stroke-linecap="square"/>` +
+      `<path d="${corners}" fill="none" stroke="#ffc53d" stroke-width="8" stroke-linecap="square"/>` +
+      `<path d="${corners}" fill="none" stroke="#fff0b8" stroke-width="2" stroke-linecap="square"/>`;
+
+    return card("rts-movement", {
+      ...company(st, units), foot: FOOT, floor, inlay, over, lamp: [560, 470, 470, 170],
+      stone: draw(new View(140, CX, FOOT, 0), wall),
+      title: lettering("rts-movement", 116, 580),
+    });
+  }
+
+  /* ---------- II. The gate is up ---------- */
+  function base() {
+    seed = 407;
+    const FOOT = 465, st = stage(188, FOOT, 195);
+    const floor = paving(st, -0.3, 1.1, 0.25);
+    const keep = castle(ID);
+    let far = "";
+    for (const [x, y, s] of [[238, 325, 100], [962, 325, 100], [112, 340, 132], [1088, 340, 132]]) {
+      const model = [];
+      tower(model, 0, 0, false);
+      far += draw(new View(s, x, y, 0), model);
+    }
+
+    const units = [], go = (X, Z, horse, h, phase, look = 0) =>
+      units.push({ X, Z, horse, h, phase, look, walk: 0.85 });
+    // Out of the dark two abreast, then fanning across the whole forecourt.
+    go(-0.25, -0.07, false, -0.04, 0.35, 0.1);
+    go(0.25, -0.05, false, 0.06, 3.5, -0.1);
+    go(-0.29, 0.27, false, -0.16, 3.4, 0.12);
+    go(0.3, 0.29, false, 0.18, 0.4, -0.12);
+    go(0.01, 0.73, false, 0.1, 0.45, -0.08);
+    go(-0.74, 0.6, true, -0.6, 0.5, 0.25);
+    go(0.75, 0.58, true, 0.6, 1.25, -0.25);
+    go(-1.33, 0.2, false, -0.42, 0.3, 0.2);
+    go(1.32, 0.22, false, 0.42, 3.6, -0.2);
+    go(-1.33, 0.83, false, -0.42, 3.55, 0.25);
+    go(1.34, 0.85, false, 0.4, 0.35, -0.25);
+    go(-1.8, 0.42, false, -0.55, 0.5, 0.2);
+    go(1.82, 0.4, false, 0.55, 3.3, -0.2);
+    go(-1.95, 0.72, true, -0.68, 1.4, 0.3);
+    go(1.94, 0.7, true, 0.68, 0.45, -0.3);
+    go(-2.42, 0.14, false, -0.5, 3.6, 0.2);
+    go(2.44, 0.16, false, 0.5, 0.4, -0.2);
+
+    let trim = "";
+    for (const k of [-1, 1]) {
+      const a = CX + k * 268, z = CX + k * 520;
+      trim += `<path d="M${a} 82H${z}" stroke="#a47a35" stroke-width="2.500"/><path d="M${a + k * 24} 88H${z - k * 40}" stroke="#a47a35" stroke-width="1"/>` +
+        lozenge(a, 82, 10, GOLD) + lozenge(a, 82, 6, "#1b4dc4") + lozenge(z, 82, 5, GOLD);
+    }
+    return card("rts-base", {
+      ...company(st, units), foot: FOOT, floor, far, lamp: [600, 530, 430, 110],
+      stone: draw(new View(195, CX, FOOT, 0), keep),
+      title: trim + lettering("rts-base", 125, 410),
+    });
+  }
+
+  return { movement: movement(), base: base() };
+}
+
+const frame = document.createElement("iframe");
+frame.setAttribute("aria-hidden", "true");
+frame.tabIndex = -1;
+frame.addEventListener("load", () => {
+  const realm = frame.contentWindow, script = realm.document.createElement("script");
+  script.textContent = `window.socialArt = (${paint.toString()})();`;
+  realm.document.body.append(script);
+  const art = realm.socialArt;
+  if (!art) throw new Error("The social cards did not paint; see the error from banners.html above.");
+  for (const id of ["movement", "base"]) document.getElementById(id).innerHTML = art[id];
+  for (const text of document.querySelectorAll("text[data-fit]")) {
+    const size = 96 * text.dataset.fit / text.getComputedTextLength();
+    text.setAttribute("font-size", size.toFixed(2));
+  }
+  document.documentElement.dataset.ready = "true";
+});
+frame.src = "banners.html";
+document.body.append(frame);
+</script>
+</body>
+</html>
