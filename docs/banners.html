@@ -10,11 +10,11 @@
   section svg { display: block; width: 1536px; height: 320px; }
   text { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif; }
   .title { font-size: 90px; font-weight: 700; letter-spacing: -2px; fill: #2a1b10; }
-  .sub { font-size: 31px; fill: #6a5033; }
+  .sub { font-size: 29px; fill: #6a5033; }
 </style>
 </head>
 <body>
-<section id="movement" aria-label="rts-movement. Select a squad. Give an order."></section>
+<section id="movement" aria-label="rts-movement. Controls, selection, and scale for your RTS."></section>
 <section id="base" aria-label="rts-base. To make the Genie engine immortal."></section>
 
 <script>
@@ -637,7 +637,7 @@ function muster(view, units) {
     ...squad, fade: [570, 850], floor: flags(v, 0.5), inlay, over,
     stoneShade: shadow(v, wall) + shadow(v, flag),
     stone: draw(v, wall) + draw(v, flag),
-    words: words("rts-movement", "Select a squad. Give an order.", 190),
+    words: words("rts-movement", "Controls, selection, and scale for your RTS.", 190),
   });
 }
 

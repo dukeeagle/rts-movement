@@ -1,8 +1,8 @@
-<img src="docs/banner.png" width="100%" alt="rts-movement · Select a squad. Give an order.">
+<img src="docs/banner.png" width="100%" alt="rts-movement · Controls, selection, and scale for your RTS.">
 
 **[Play the training rooms](https://rts-movement.pages.dev/)**
 
-Age of Empires–style controls and movement for your own RTS. Written in TypeScript with zero runtime dependencies.
+Age of Empires II: DE–style controls and movement for your own RTS. Written in TypeScript with zero runtime dependencies.
 
 ![Swordsmen and knights stir, march and come to a stop](docs/march.gif)
 
@@ -45,3 +45,5 @@ Already have a simulation? Use `Camera`, `RTSController` and `bindControls` to t
 Run `bun run build` to rebuild the demo and `bun run check` to test all three rooms.
 
 For fixed simulation ticks, saved games and replays, see [rts-base](https://github.com/dukeeagle/rts-base).
+
+Inspired by [cs-movement](https://cs-movement.unsurf.sh/).
