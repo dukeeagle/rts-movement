@@ -91,7 +91,7 @@ function glance(t, id, seed) {
     (hold(s, 0.1, 1.6, 0.32) - 0.65 * hold(s, 1.4, 2.8, 0.36))
   );
 }
-export function arena(canvas) {
+export function arena(canvas, present) {
   const renderer = new T.WebGLRenderer({
     canvas,
     antialias: true,
@@ -1036,7 +1036,8 @@ export function arena(canvas) {
       if (repaint && p.obj.instanceColor) p.obj.instanceColor.needsUpdate = true;
     }
     repaint = false;
-    renderer.render(scene, view);
+    if (present) present(renderer, scene, view, T);
+    else renderer.render(scene, view);
   }
   return {
     render,

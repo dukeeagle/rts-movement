@@ -1,5 +1,7 @@
 <img src="docs/banner.png" width="100%" alt="rts-movement · Select a squad. Give an order.">
 
+**[Play the training rooms](https://rts-movement.pages.dev/)**
+
 Age of Empires–style controls and movement for your own RTS. Written in TypeScript with zero runtime dependencies.
 
 ![Swordsmen and knights stir, march and come to a stop](docs/march.gif)
