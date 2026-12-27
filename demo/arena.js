@@ -801,7 +801,7 @@ export function arena(canvas, present) {
     squash(k, BODY, 1 + 0.05 * (hop - 0.5 * w) + 0.016 * breath);
     joint(
       k, CHEST, BODY, 0, 0.34, 0, 0, 0, 0,
-      0.03 * w - 0.015 * breath, 0.24 * c, 0.03 * s + 0.045 * sway,
+      0.03 * w - 0.015 * breath + (a.bend ?? 0), 0.24 * c + (a.twist ?? 0), 0.03 * s + 0.045 * sway,
     );
     joint(
       k, HEAD, CHEST, 0, 0.57, 0, 0, 0.004 * breath, 0,
