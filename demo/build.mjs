@@ -1,0 +1,20 @@
+import { build } from "esbuild";
+import { readFileSync, writeFileSync } from "node:fs";
+const result = await build({
+  entryPoints: ["demo/play.js"],
+  bundle: true,
+  minify: true,
+  write: false,
+  legalComments: "inline",
+});
+const html =
+  readFileSync("demo/index.html", "utf8") +
+  "\n<!--\n" +
+  readFileSync("demo/THREE-LICENSE.txt", "utf8") +
+  "\n-->";
+writeFileSync(
+  "Play.html",
+  html.replace("/*game*/", () =>
+    result.outputFiles[0].text.replaceAll("</script", "<\\/script"),
+  ),
+);

@@ -1,0 +1,68 @@
+import { rooms, spawn } from "./demo/rooms.js";
+import { Field, inside } from "./dist/index.js";
+import assert from "node:assert/strict";
+for (const room of rooms) {
+  const f = new Field(17, 14, room.walls),
+    units = spawn(room.n);
+  for (const z of room.goals)
+    assert(
+      f.order(
+        units.filter((a) => !z.type || a.type === z.type),
+        z,
+        "block",
+      ),
+    );
+  let i = 0;
+  for (; i < 1800 && units.some((a) => a.path.length); i++) {
+    f.step(units, 1 / 60);
+    assert(units.every((a) => f.valid(a)));
+  }
+  let missed = units.filter(
+    (a) =>
+      !room.goals.some((z) => (!z.type || z.type === a.type) && inside(a, z)),
+  );
+  console.log(room.name, i, missed.length, missed.slice(0, 1));
+  assert(!missed.length && i < 1800);
+}
+import { Camera, RTSController } from "./dist/index.js";
+const actors = [
+  { id: 31, role: "worker", x: 0, y: 0 },
+  { id: 19, role: "base", x: 0.5, y: 0 },
+  { id: 7, role: "unit", x: 1, y: 0 },
+  { id: 9, role: "unit", x: 0, y: 1 },
+];
+const camera = new Camera(800, 600);
+const orders = [];
+const c = new RTSController(
+  camera,
+  () => actors,
+  (o) => orders.push(o),
+);
+const start = { x: 400, y: 276 },
+  end = { x: 448, y: 300 };
+c.box(start, end);
+c.right({ x: 496, y: 300 });
+c.click({ x: 400, y: 300 }, 31, true);
+c.right({ x: 496, y: 252 }, true);
+assert.deepEqual(orders, [
+  { kind: "move", ids: [31, 7], at: { x: 1, y: 1 }, queue: false },
+  { kind: "move", ids: [7], at: { x: 2, y: 0 }, queue: true },
+]);
+c.box(end, start);
+assert.deepEqual([...c.selected], [31, 7]);
+c.box(start, { x: 447, y: 300 });
+assert.deepEqual([...c.selected], [31]);
+const anchor = camera.world(start);
+camera.drag(-80, 0);
+const shifted = camera.screen(anchor);
+const released = { x: 368, y: 300 };
+assert.deepEqual(
+  c.inBox(shifted, released).map((u) => u.id),
+  [31, 7],
+);
+assert.deepEqual([...c.selected], [31]);
+c.box(shifted, released, true);
+assert.deepEqual([...c.selected], [31, 7]);
+console.log(
+  "Box edges, reverse drag, actor order and queued destinations passed",
+);

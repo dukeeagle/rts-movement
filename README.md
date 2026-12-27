@@ -1,0 +1,45 @@
+<img src="docs/banner.png" width="100%" alt="rts-movement · Select a squad. Give an order.">
+
+Age of Empires–style controls and movement for your own RTS. Written in TypeScript with zero runtime dependencies.
+
+![Swordsmen and knights stir, march and come to a stop](docs/march.gif)
+
+**[Download Play.html](Play.html?raw=1)** · [Controls](docs/guide.md#keyboard) · [Demo source](demo/play.js)
+
+Open the downloaded file in a desktop browser. Everything runs offline.
+
+## Try it
+
+Drag a box around the squad. Units turn gold as the box reaches them and green when you release. Right-click to move. Hold Shift to queue another destination.
+
+![A Shift-drag adds gold units to the green selection](docs/inspect.png)
+
+- **Double-click** a knight to select the cavalry in view.
+- **Ctrl + 1** saves a group. Tap **1** twice to find it.
+- **Comma** jumps to the next idle unit. **Alt + P** marks them all.
+- **Middle-drag** or **right-drag** to pan. Scroll to zoom. **Space** centers your selection.
+
+Open **Controls → View** to adjust arrow and edge speed or widen the edge zone. Use **Keyboard** to remap the keys. The demo includes 106 shortcuts checked against the Definitive Edition defaults.
+
+## Move a squad
+
+From this checkout, run `bun install`. Save this as `march.ts` and run `bun march.ts`.
+
+```ts
+import { Field } from "rts-movement"
+
+const field = new Field(17, 14, [])
+const squad = [1, 2, 3].map(id => ({
+  id, x: -5, y: id, speed: 4, heading: 0, path: []
+}))
+
+field.order(squad, { x: 6, y: 0 }, "line")
+for (let i = 0; i < 180; i++) field.step(squad, 1 / 60)
+console.log(squad)
+```
+
+Already have a simulation? Use `Camera`, `RTSController` and `bindControls` to turn mouse and keyboard input into orders. [The training yard](demo/play.js) shows how to connect them to a renderer.
+
+Run `bun run build` to rebuild the demo and `bun run check` to test all three rooms.
+
+For fixed simulation ticks, saved games and replays, see [rts-base](https://github.com/dukeeagle/rts-base).

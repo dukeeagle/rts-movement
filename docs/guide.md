@@ -1,0 +1,49 @@
+# Training yard guide
+
+Open [Play.html](../Play.html) in a desktop browser with WebGL 2. Everything runs locally. The three rooms use original geometry, instanced swordsmen and knights, and an orthographic camera.
+
+| Room | Try this |
+| --- | --- |
+| Selection | Drag around the 60 units. Save with Ctrl+1, clear with Escape, recall with 1. Right-click the center of A. |
+| Chokepoint | Ctrl+comma selects all 120. Send them through the gate. Try switching between block, line and split en route, then return to block to fit the pad. |
+| Split forces | Double-click a swordsman, send the 100 swordsmen to A, then double-click a knight and send the remaining 100 to B. |
+
+## Keyboard
+
+![Keyboard settings in the training yard](keyboard.png)
+
+Open Controls or press F9. Search by command or chord, then click a primary or alternate slot and press a key. Backspace clears an occupied slot. Esc cancels capture. Conflicts require explicit reassignment. Settings save to browser local storage for this page. Some shortcuts may be intercepted by the OS or browser. On Mac, Alt means Option and Ctrl means Control.
+
+- Comma cycles idle soldiers. Shift+comma selects all idle soldiers. Alt+P toggles pointers and a live count. Idle means no active or queued movement in this sandbox.
+- Ctrl+comma selects the army. Alt+comma selects troops in view. Space centers the selection. Backspace swaps with the previous keyboard view.
+- Ctrl+1 through Ctrl+0 save groups 1–10. Add Alt for 11–20. Shift appends. Ctrl+Shift centers, using F10 in place of 0 for groups 10 and 20. U removes selected troops from groups.
+- F3 pauses. Numpad plus and minus change simulation speed. Alt+Shift+G toggles the grid.
+- Training shortcuts include A, F, Shift+R, Escape and ?. These are sandbox additions. Run `bun verify-keys.mjs < /path/to/hotkeys.json` after building to compare all 106 shared bindings with the installed definitive profile. This verifies the chords only.
+
+Shift-click toggles one unit. Shift-drag adds a rectangle. Shift-right-click queues another destination. Double-tap a saved number to center. Shift plus a number appends to a group. The desktop dock exposes the first five of 20 groups. Z, X, C and V select line, box, staggered and flank formations and replace previous routes. G stops, Shift+R resets, F restores the view. Gold highlights show hovered units and the live box preview. Mint highlights show confirmed selections. Shift-drag keeps the current group lit and previews additions. The count includes each unit once.
+
+Pan by dragging with the right or middle mouse button, holding / while dragging, dragging the minimap, or using arrow keys. A right drag beyond five CSS pixels cancels the move order. Hover near an edge for progressive scrolling, including during box selection. The wheel zooms around the pointer. In **Controls → View**, adjust arrow and edge speed (100% moves one screen width per second), change the edge zone (64 px by default), disable edge scrolling or turn on two-finger panning with pinch zoom. The browser saves these settings. Middle-drag always moves the map one pixel per pointer pixel. Use the Controls button for the full reference. On touch screens, drag to select and tap empty ground to move. Desktop is the primary target.
+
+## Animation
+
+Zoom in on the first squad, wait for a few seconds, then send it across the courtyard. The demo animates the existing instanced meshes. Leg cycles advance by distance travelled, and units ease back to rest when they stop. Only the renderer sees these poses. Orders, selection and collisions still use the simulation positions.
+
+At rest, the scene refreshes at up to 12 Hz, or 20 Hz when zoomed in. Camera, pointer and movement updates still use the browser frame loop. Under Controls → View, clear Idle animations to stop those background redraws. The default follows the system reduced-motion preference. F3 and the Controls dialog freeze the animation clock.
+
+## Structure
+
+The TypeScript package has no runtime dependencies. The demo bundles Three.js, whose license is included. The core uses only gameplay geometry and ordered input.
+
+- `Camera` projects tile coordinates into canvas-local CSS pixels and inverts them. Update width and height on resize.
+- `RTSController` consumes the owned roster and emits orders. Provide stable numeric IDs and a type string for same-type selection. Keep the owned roster in a stable order.
+- `bindControls` adapts pointer, wheel and key events. Supply a screen-space picker, call tick with seconds, then dispose when unmounting.
+- `Field` is an optional movement model. It assigns slots, plans routes via visible obstacle corners, and applies soft separation. Call step at 60 Hz. Its axes can be rotated independently from the camera. See demo/arena.js for the inverse pair tile and ground.
+- `demo/play.js` owns the room, order handling, picker and frame loop. `demo/rooms.js` defines the obstacles, spawns and objectives.
+
+Run `bun install`, `bun run build` and `bun run check`. The build emits ESM and declarations in dist, and refreshes Play.html. The checks exercise the three room solutions, movement boundaries, reverse selection and queued orders.
+
+## Calibration
+
+This is an original practice sandbox. The inherited 96×48 projection and common group bindings are starting points. The room zoom, movement speeds, axis-aligned formations, hit radii, input timing and camera speed are design choices. In a crowded passage agents can overlap. The solver targets a few hundred units and rectangular obstacles. There is no combat or economy in the demo. Retail parity is unverified.
+
+The [pipeline](../research/PIPELINE.md) describes how to score a change. The [playtest sheet](../research/PLAYTEST.md) separates subjective impressions from observable selection and movement errors. Proposed studies have not been run.

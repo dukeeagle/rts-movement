@@ -1,0 +1,219 @@
+import type { Point } from "./index.js";
+export type Rect = { x: number; y: number; w: number; h: number };
+export type Formation = "block" | "line" | "split" | "staggered";
+export type Agent = Point & {
+  id: number;
+  path: Point[];
+  speed: number;
+  heading: number;
+};
+const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+export const inside = (p: Point, r: Rect) =>
+  Math.abs(p.x - r.x) < r.w / 2 && Math.abs(p.y - r.y) < r.h / 2;
+const clamp = (x: number, h: number) => Math.max(-h, Math.min(h, x));
+
+// Intersect the open interior. Grazing a corner is legal.
+function crosses(a: Point, b: Point, r: Rect) {
+  let lo = 0,
+    hi = 1;
+  for (const axis of ["x", "y"] as const) {
+    const d = b[axis] - a[axis],
+      u = r[axis] - a[axis],
+      h = (axis === "x" ? r.w : r.h) * 0.5 - 0.00001;
+    if (Math.abs(d) < 1e-8) {
+      if (Math.abs(u) >= h) return false;
+      continue;
+    }
+    const l = (u - h) / d,
+      t = (u + h) / d;
+    lo = Math.max(lo, Math.min(l, t));
+    hi = Math.min(hi, Math.max(l, t));
+  }
+  return lo < hi;
+}
+export class Field {
+  readonly obstacles: Rect[];
+  private corners: Point[] = [];
+  constructor(
+    public halfWidth: number,
+    public halfHeight: number,
+    walls: Rect[],
+    public radius = 0.25,
+  ) {
+    this.obstacles = walls.map((r) => ({
+      ...r,
+      w: r.w + 2 * radius,
+      h: r.h + 2 * radius,
+    }));
+    for (const r of this.obstacles)
+      for (const i of [-1, 1])
+        for (const j of [-1, 1]) {
+          const p = {
+            x: r.x + i * (r.w / 2 + 0.015),
+            y: r.y + j * (r.h / 2 + 0.015),
+          };
+          if (this.valid(p)) this.corners.push(p);
+        }
+  }
+  valid(p: Point) {
+    return (
+      Math.abs(p.x) <= this.halfWidth - this.radius &&
+      Math.abs(p.y) <= this.halfHeight - this.radius &&
+      !this.obstacles.some((r) => inside(p, r))
+    );
+  }
+  private visible(a: Point, b: Point) {
+    return !this.obstacles.some((r) => crosses(a, b, r));
+  }
+  route(a: Point, b: Point): Point[] {
+    if (!this.valid(b)) return [];
+    if (this.visible(a, b)) return [b];
+    const nodes = [a, b, ...this.corners],
+      cost = nodes.map(() => Infinity),
+      from = nodes.map(() => -1),
+      done = new Set<number>();
+    cost[0] = 0;
+    while (true) {
+      let u = -1;
+      for (let i = 0; i < nodes.length; i++)
+        if (!done.has(i) && cost[i] < (u < 0 ? Infinity : cost[u])) u = i;
+      if (u < 0) return [];
+      if (u === 1) break;
+      done.add(u);
+      for (let i = 1; i < nodes.length; i++) {
+        const alt = cost[u] + distance(nodes[u], nodes[i]);
+        if (alt < cost[i] && this.visible(nodes[u], nodes[i])) {
+          cost[i] = alt;
+          from[i] = u;
+        }
+      }
+    }
+    const path: Point[] = [];
+    for (let i = 1; i > 0; i = from[i]) path.unshift(nodes[i]);
+    return path;
+  }
+  // Stable spatial ordering keeps neighboring troops together across orders.
+  order(units: Agent[], at: Point, form: Formation, queue = false) {
+    if (!units.length || !this.valid(at)) return false;
+    const n = units.length,
+      cols = Math.ceil(Math.sqrt(n * (form === "line" ? 0.24 : 1))),
+      rows = Math.ceil(n / cols),
+      gap = form === "staggered" ? 0.89 : 0.69;
+    const slots: Point[] = [];
+    const cx = clamp(
+      at.x,
+      Math.max(0, this.halfWidth - this.radius - ((cols - 1) * gap) / 2),
+    );
+    const cy = clamp(
+      at.y,
+      Math.max(
+        0,
+        this.halfHeight -
+          this.radius -
+          ((rows - 1) * gap) / 2 -
+          (form === "split" ? 1.25 : 0),
+      ),
+    );
+    for (let i = 0; i < n; i++) {
+      const row = Math.floor(i / cols),
+        dy = (row - (rows - 1) * 0.5) * gap;
+      const p = {
+        x:
+          cx +
+          (form === "staggered" ? (row % 2 ? 0.25 : -0.25) * gap : 0) +
+          ((i % cols) - (Math.min(cols, n - row * cols) - 1) * 0.5) * gap,
+        y: cy + dy + (form === "split" ? Math.sign(dy || 1) * 1.25 : 0),
+      };
+      if (this.valid(p)) slots.push(p);
+    }
+    // Fill clipped ranks with the nearest free spaces around the destination.
+    for (
+      let ring = 0;
+      slots.length < n &&
+      ring <= Math.ceil((2 * Math.max(this.halfWidth, this.halfHeight)) / gap);
+      ring++
+    ) {
+      for (let i = -ring; i <= ring && slots.length < n; i++)
+        for (let j = -ring; j <= ring && slots.length < n; j++) {
+          if (Math.max(Math.abs(i), Math.abs(j)) !== ring) continue;
+          const p = { x: cx + i * gap, y: cy + j * gap };
+          if (this.valid(p) && !slots.some((q) => distance(q, p) < gap * 0.87))
+            slots.push(p);
+        }
+    }
+    if (slots.length < n) return false;
+    const start = (a: Agent) => (queue ? (a.path.at(-1) ?? a) : a);
+    const sorted = [...units].sort(
+      (a, b) => start(a).y - start(b).y || a.id - b.id,
+    );
+    slots.sort((a, b) => a.y - b.y || a.x - b.x);
+    const plans: Point[][] = [];
+    for (let i = 0; i < n; i += cols) {
+      const rank = sorted
+        .slice(i, i + cols)
+        .sort((a, b) => start(a).x - start(b).x);
+      sorted.splice(i, rank.length, ...rank);
+      for (const a of rank) {
+        const path = this.route(start(a), slots[plans.length]);
+        if (!path.length) return false;
+        plans.push(path);
+      }
+    }
+    sorted.forEach((u, i) => {
+      if (queue) u.path.push(...plans[i]);
+      else u.path = plans[i];
+    });
+    return true;
+  }
+  step(agents: Agent[], dt: number) {
+    for (const a of agents) {
+      let travel = a.speed * dt;
+      while (travel > 0 && a.path.length) {
+        const b = a.path[0],
+          d = distance(a, b);
+        if (d > 0.01) a.heading = Math.atan2(b.x - a.x, b.y - a.y);
+        if (d <= travel) {
+          a.x = b.x;
+          a.y = b.y;
+          travel -= d;
+          a.path.shift();
+        } else {
+          a.x += ((b.x - a.x) * travel) / d;
+          a.y += ((b.y - a.y) * travel) / d;
+          break;
+        }
+      }
+    }
+    // Soft separation never displaces a unit through a wall or hides its next waypoint.
+    const min = this.radius * 2;
+    const starts = agents.map((a) => ({ x: a.x, y: a.y }));
+    for (let i = 0; i < agents.length; i++) {
+      const a = agents[i];
+      for (let j = 0; j < i; j++) {
+        const b = agents[j],
+          x = a.x - b.x,
+          y = a.y - b.y,
+          d2 = x * x + y * y;
+        if (d2 >= min * min) continue;
+        const d = Math.sqrt(d2),
+          push = (min - d) * 0.4;
+        const dx = d ? (x / d) * push : push,
+          dy = d ? (y / d) * push : 0;
+        for (const unit of [a, b]) {
+          const s = unit === a ? 1 : -1,
+            p = { x: unit.x + s * dx, y: unit.y + s * dy };
+          const start = starts[s === 1 ? i : j];
+          if (unit.path.length && distance(start, p) > unit.speed * dt * 0.8)
+            continue;
+          if (
+            this.valid(p) &&
+            (!unit.path.length || this.visible(p, unit.path[0]))
+          ) {
+            unit.x = p.x;
+            unit.y = p.y;
+          }
+        }
+      }
+    }
+  }
+}

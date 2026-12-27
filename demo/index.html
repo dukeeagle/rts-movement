@@ -1,0 +1,737 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  /><title>rts-movement • Training grounds</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    :root {
+      --ink: #2f2417;
+      --muted: #6b583c;
+      --blue: #1b46ae;
+      --brass: #a67f3a;
+      --line: #d8c7a2;
+      --paper: #fbf5e6;
+      --wash: #efe4ca;
+      --serif:
+        "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua",
+        Georgia, serif;
+    }
+    body {
+      margin: 0;
+      background: #d9caa9;
+      color: var(--ink);
+      font: 15px var(--serif);
+      font-variant-numeric: lining-nums;
+      overflow: hidden;
+      user-select: none;
+    }
+    button {
+      appearance: none;
+      background: none;
+      color: inherit;
+      font: inherit;
+      font-weight: 600;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      height: 36px;
+      padding: 0 12px;
+    }
+    button:hover {
+      background: var(--wash);
+    }
+    button.on,
+    #next,
+    #close {
+      background: var(--blue);
+      border-color: #12317d;
+      color: #fff8e6;
+    }
+    button.on:hover,
+    #next:hover,
+    #close:hover {
+      background: #163b95;
+    }
+    button:active {
+      transform: scale(0.98);
+    }
+    button:focus-visible,
+    input:focus-visible {
+      outline: 2px solid var(--brass);
+      outline-offset: 2px;
+    }
+    svg {
+      width: 18px;
+      height: 18px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.8;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex: none;
+    }
+    header,
+    nav,
+    .cluster,
+    .logo,
+    #dock,
+    #status,
+    #forms,
+    #groups,
+    #stats {
+      display: flex;
+      align-items: center;
+    }
+    header {
+      height: 66px;
+      justify-content: space-between;
+      padding: 0 22px;
+      background: var(--paper);
+      border-bottom: 1px solid var(--brass);
+      box-shadow:
+        inset 0 -3px 0 var(--paper),
+        inset 0 -4px 0 var(--line);
+      position: relative;
+      z-index: 1;
+    }
+    .logo {
+      font-size: 22px;
+      letter-spacing: -0.3px;
+      font-weight: 700;
+      gap: 10px;
+    }
+    .logo svg {
+      width: 28px;
+      height: 32px;
+      stroke: none;
+    }
+    nav {
+      gap: 4px;
+    }
+    nav button {
+      color: var(--muted);
+    }
+    nav b {
+      font-size: 12px;
+      font-weight: 600;
+      opacity: 0.8;
+    }
+    .cluster {
+      gap: 8px;
+    }
+    .cluster button {
+      border-color: var(--line);
+    }
+    #world {
+      position: relative;
+      height: calc(100dvh - 66px);
+    }
+    #stage,
+    #overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      outline: none;
+      touch-action: none;
+    }
+    #stage {
+      cursor: crosshair;
+    }
+    #overlay {
+      pointer-events: none;
+    }
+    .panel {
+      background: var(--paper);
+      box-shadow:
+        inset 0 0 0 3px var(--paper),
+        inset 0 0 0 4px #d8c7a299,
+        0 4px 14px #3d280c2e;
+      border: 1px solid var(--brass);
+      border-radius: 5px;
+    }
+    #mission {
+      position: absolute;
+      top: 20px;
+      left: 20px;
+      width: 282px;
+      padding: 16px 18px;
+      pointer-events: none;
+    }
+    #status {
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 1.1px;
+      color: var(--blue);
+    }
+    #score {
+      font-variant-numeric: lining-nums tabular-nums;
+      letter-spacing: 0;
+      font-size: 14px;
+    }
+    h1 {
+      font-size: 21px;
+      line-height: 1.15;
+      letter-spacing: -0.2px;
+      margin: 8px 0 5px;
+    }
+    p {
+      color: var(--muted);
+      margin: 0;
+      line-height: 1.4;
+      font-size: 14px;
+    }
+    .track {
+      background: #e4d6b5;
+      height: 5px;
+      border-radius: 1px;
+      margin-top: 12px;
+      overflow: hidden;
+    }
+    #progress {
+      background: var(--blue);
+      height: 100%;
+      width: 0;
+    }
+    #dock {
+      position: absolute;
+      bottom: 18px;
+      left: 20px;
+      padding: 12px 17px;
+      gap: 16px;
+      max-width: calc(100% - 40px);
+    }
+    #stats {
+      width: 115px;
+      gap: 9px;
+    }
+    #count {
+      font-size: 28px;
+      line-height: 1;
+      font-weight: 700;
+      font-variant-numeric: lining-nums tabular-nums;
+    }
+    #stats small {
+      flex-shrink: 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    #forms,
+    #groups {
+      gap: 4px;
+    }
+    #dock button {
+      padding: 0;
+      width: 39px;
+      height: 38px;
+      border-color: var(--line);
+      position: relative;
+    }
+    #dock button.on {
+      border-color: #12317d;
+      box-shadow: inset 0 0 0 1px #e2c27e80;
+    }
+    #dock label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      line-height: 1;
+      color: var(--muted);
+      margin: 0 0 6px 2px;
+    }
+    #dock button svg {
+      width: 22px;
+      height: 22px;
+    }
+    #groups button {
+      width: 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 13px;
+      line-height: 1;
+    }
+    #groups small {
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 400;
+      font-variant-numeric: lining-nums tabular-nums;
+    }
+    #groups .saved {
+      background: #e6ebf5;
+      color: var(--blue);
+      border-color: #a9bbe2;
+    }
+    #groups .saved small {
+      color: inherit;
+    }
+    .divider {
+      width: 1px;
+      height: 48px;
+      background: var(--line);
+    }
+    #map {
+      position: absolute;
+      right: 20px;
+      bottom: 18px;
+      width: 176px;
+      height: 145px;
+      cursor: pointer;
+      touch-action: none;
+      padding: 6px;
+    }
+    #hint {
+      position: absolute;
+      top: 22px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #2f2417f2;
+      font-weight: 600;
+      color: #fbf0d3;
+      border: 1px solid var(--brass);
+      border-radius: 4px;
+      padding: 9px 16px;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.12s;
+      white-space: nowrap;
+    }
+    #next {
+      position: absolute;
+      left: 20px;
+      top: 175px;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    dialog {
+      padding: 24px 26px;
+      width: min(480px, 95vw);
+      max-height: 90dvh;
+      overflow: auto;
+      color: inherit;
+    }
+    dialog::backdrop {
+      background: #2f241780;
+    }
+    dialog h2 {
+      margin: 0 0 8px;
+      font-size: 25px;
+      line-height: 1.2;
+    }
+    dialog div,
+    .setting {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 6px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .setting {
+      cursor: pointer;
+      min-height: 36px;
+    }
+    .setting input {
+      width: 18px;
+      height: 18px;
+      margin: 0 3px;
+      accent-color: var(--blue);
+      cursor: pointer;
+      flex: none;
+    }
+    .setting.slider {
+      display: grid;
+      grid-template-columns: 1fr minmax(64px, 38%) 58px;
+      gap: 6px;
+    }
+    .slider input {
+      width: 100%;
+      margin: 0;
+    }
+    .slider output {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    kbd {
+      background: var(--wash);
+      border: 1px solid var(--line);
+      padding: 2px 7px;
+      border-radius: 3px;
+      font: 13px var(--serif);
+      font-variant-numeric: lining-nums;
+      text-align: right;
+    }
+    #close {
+      margin-top: 18px;
+      width: 100%;
+    }
+    @media (max-width: 950px) {
+      nav b,
+      .cluster span {
+        display: none;
+      }
+      header {
+        padding: 0 12px;
+      }
+      .logo {
+        font-size: 19px;
+      }
+      button {
+        padding: 0 9px;
+      }
+      #dock {
+        gap: 9px;
+        padding: 10px;
+        left: 10px;
+      }
+      #map {
+        right: 10px;
+        width: 136px;
+        height: 112px;
+      }
+      #mission {
+        top: 12px;
+        left: 10px;
+      }
+      #next {
+        left: 10px;
+      }
+    }
+    @media (max-width: 760px) {
+      header {
+        height: 98px;
+        align-content: center;
+        flex-wrap: wrap;
+        row-gap: 5px;
+      }
+      nav {
+        order: 3;
+        width: 100%;
+        justify-content: center;
+      }
+      nav button {
+        font-size: 14px;
+        flex: 1;
+        height: 32px;
+        padding: 0 3px;
+      }
+      #world {
+        height: calc(100dvh - 98px);
+      }
+      #groups button:nth-child(n + 4),
+      .divider,
+      #map {
+        display: none;
+      }
+      #dock {
+        bottom: 8px;
+        max-width: none;
+        right: 10px;
+        justify-content: space-around;
+      }
+      #stats {
+        width: 51px;
+        flex-direction: column;
+        gap: 0;
+      }
+      #stats small {
+        font-size: 12px;
+      }
+      #dock label {
+        font-size: 12px;
+      }
+      #dock button {
+        width: 32px;
+      }
+      #groups button {
+        width: 26px;
+      }
+      #mission {
+        width: 235px;
+        padding: 10px 13px;
+      }
+      h1 {
+        font-size: 19px;
+      }
+      #hint {
+        top: auto;
+        bottom: 94px;
+        font-size: 13px;
+      }
+      #next {
+        top: 152px;
+      }
+    }
+    @media (max-width: 380px) {
+      #groups button:nth-child(n + 3) {
+        display: none;
+      }
+      #dock {
+        padding: 8px;
+        gap: 3px;
+      }
+      #dock button {
+        width: 28px;
+      }
+      #dock label {
+        font-size: 11px;
+      }
+    }
+    @media (max-height: 680px) and (min-width: 761px) {
+      #mission {
+        width: 250px;
+        padding: 10px 13px;
+      }
+      #next {
+        top: 160px;
+      }
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+    dialog {
+      width: min(640px, 96vw);
+      padding: 18px;
+    }
+    #tabs h2 {
+      margin: 0 auto 0 0;
+    }
+    dialog button,
+    dialog select,
+    dialog input[type="search"] {
+      border: 1px solid var(--line);
+      background: var(--paper);
+      color: var(--ink);
+      border-radius: 4px;
+      font: 16px var(--serif);
+      padding: 5px 10px;
+    }
+    dialog button.on,
+    dialog #close {
+      color: white;
+      background: var(--blue);
+    }
+    #keySearch {
+      width: 100%;
+      min-width: 0;
+    }
+    #bindingHelp {
+      height: 52px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    #keyList {
+      height: clamp(140px, calc(85dvh - 292px), 440px);
+      overflow: auto;
+      scrollbar-gutter: stable;
+    }
+    #keyList h3 {
+      position: sticky;
+      top: 0;
+      background: var(--wash);
+      padding: 5px 8px;
+      margin: 0;
+      color: var(--muted);
+      font-size: 15px;
+    }
+    #keyList div {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr 1fr;
+      gap: 5px;
+      padding: 4px 2px;
+    }
+    #keyList button {
+      font: 14px var(--serif);
+      min-height: 32px;
+      height: auto;
+      padding: 4px;
+      overflow-wrap: anywhere;
+    }
+    #close {
+      margin-top: 10px;
+    }
+    #replace {
+      color: var(--blue);
+    }
+    #activity {
+      position: absolute;
+      top: 16px;
+      right: 20px;
+      padding: 6px 12px;
+      pointer-events: none;
+    }
+    @media (max-width: 480px) {
+      dialog {
+        padding: 10px;
+      }
+      dialog button {
+        padding: 4px 6px;
+      }
+      #keyList div {
+        font-size: 13px;
+      }
+      #tabs {
+        gap: 5px;
+      }
+      #dock {
+        gap: 4px;
+      }
+      #dock #groups button:nth-child(n + 3) {
+        display: none;
+      }
+    }
+  </style>
+  <header>
+    <div class="logo">
+      <svg viewBox="0 0 28 32" aria-hidden="true">
+        <path
+          fill="#a67f3a"
+          d="M1 1h26v15c0 7.500-5.500 12-13 15C6.500 28 1 23.500 1 16z"
+        />
+        <path
+          fill="#1b46ae"
+          d="M3 3h22v13c0 6.200-4.400 10-11 12.800C7.400 26 3 22.200 3 16z"
+        />
+        <path fill="#f3e8cd" d="m14 7 10 8.500v5L14 12 4 20.500v-5z" /></svg
+      >rts-movement
+    </div>
+    <nav>
+      <button class="on"><b>I</b>Selection</button
+      ><button><b>II</b>Chokepoint</button
+      ><button><b>III</b>Split forces</button>
+    </nav>
+    <div class="cluster">
+      <button id="reset" title="Reset room (R)">
+        <svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.6 7M3 4v7h7" /></svg
+        ><span>Reset</span></button
+      ><button id="help" title="Controls (?)">
+        <svg viewBox="0 0 24 24">
+          <rect x="2" y="5" width="20" height="14" rx="2" />
+          <path
+            d="M6 9h.2M10 9h.2M14 9h.2M18 9h.2M6 12h.2M10 12h.2M14 12h.2M18 12h.2M8 15h8"
+          /></svg
+        ><span>Controls</span>
+      </button>
+    </div>
+  </header>
+  <div id="world">
+    <canvas id="stage" aria-label="RTS training grounds"></canvas
+    ><canvas id="overlay"></canvas>
+    <section class="panel" id="mission">
+      <div id="status"><span id="room"></span><span id="score"></span></div>
+      <h1></h1>
+      <p id="instructions"></p>
+      <div class="track"><div id="progress"></div></div>
+    </section>
+    <button id="next" hidden>Next room →</button>
+    <div id="dock" class="panel">
+      <div id="stats">
+        <strong id="count">0</strong><small id="countLabel">selected</small>
+      </div>
+      <div class="divider"></div>
+      <div>
+        <label>Formation</label>
+        <div id="forms"></div>
+      </div>
+      <div>
+        <label>Order</label
+        ><button id="stop" title="Stop (G)">
+          <svg viewBox="0 0 24 24">
+            <rect
+              x="6"
+              y="6"
+              width="12"
+              height="12"
+              rx="1"
+              fill="currentColor"
+            />
+          </svg>
+        </button>
+      </div>
+      <div class="divider"></div>
+      <div>
+        <label>Control groups</label>
+        <div id="groups"></div>
+      </div>
+    </div>
+    <canvas
+      class="panel"
+      id="map"
+      width="340"
+      height="280"
+      aria-label="Minimap"
+    ></canvas>
+    <div class="panel" id="activity" hidden></div>
+    <div id="hint" role="status"></div>
+  </div>
+  <dialog class="panel">
+    <div id="tabs">
+      <h2>Controls</h2>
+      <button id="keyTab" class="on">Keyboard</button
+      ><button id="mouseTab">View</button>
+    </div>
+    <section id="keyboardSettings">
+      <div>
+        <input
+          id="keySearch"
+          type="search"
+          placeholder="Find a command or key"
+          aria-label="Find a command or key"
+        /><select aria-label="Category" id="category">
+          <option>All</option>
+        </select>
+      </div>
+      <div id="bindingHelp">
+        <span id="keyStatus"
+          >Choose a key to change it. Backspace clears it. Esc cancels.</span
+        ><button id="replace" hidden>Reassign</button>
+      </div>
+      <section id="keyList"></section>
+      <div>
+        <small>DE defaults · Training shortcuts are extra</small
+        ><button id="defaults">Reset keys</button>
+      </div>
+    </section>
+    <section id="mouseSettings" hidden>
+      <label class="setting slider">Arrow &amp; edge speed
+        <input id="panSpeed" type="range" min="25" max="250" step="5" value="100" />
+        <output for="panSpeed" id="panValue"></output>
+      </label>
+      <label class="setting slider">Edge zone
+        <input id="edgeWidth" type="range" min="16" max="128" step="4" value="64" />
+        <output for="edgeWidth" id="edgeValue"></output>
+      </label>
+      <label class="setting"><span>Scroll near the edges</span><input type="checkbox" id="edges" checked /></label>
+      <label class="setting"
+        >Idle animations<input type="checkbox" id="animateIdle" checked
+      /></label>
+      <div>Select / toggle<kbd>Click / Shift click</kbd></div>
+      <div>Select a type in view<kbd>Double click</kbd></div>
+      <div>Box select / add<kbd>Drag / Shift drag</kbd></div>
+      <div>Move / queue<kbd>Right click / Shift</kbd></div>
+      <div>Touch move<kbd>Tap empty ground</kbd></div>
+      <div>Grab the map<kbd>Middle or right drag</kbd></div>
+      <div>Zoom<kbd>Wheel / Pinch</kbd></div>
+      <label class="setting"
+        >Two-finger trackpad pan (pinch to zoom)<input
+          type="checkbox"
+          id="trackpad"
+      /></label>
+    </section>
+    <button id="close">Back to training</button>
+  </dialog>
+  <script>
+    /*game*/
+  </script>
+</html>

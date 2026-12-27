@@ -1,0 +1,28 @@
+{
+  "name": "rts-movement",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "types": "./src/index.ts",
+  "files": [
+    "src",
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc --strict --target es2022 --module nodenext --declaration --outDir dist src/index.ts && bun demo/build.mjs",
+    "check": "bun lab.mjs"
+  },
+  "devDependencies": {
+    "three": "0.186.1",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  },
+  "packageManager": "bun@1.4.0"
+}
