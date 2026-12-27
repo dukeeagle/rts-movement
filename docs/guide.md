@@ -47,3 +47,9 @@ Run `bun install`, `bun run build` and `bun run check`. The build emits ESM and 
 This is an original practice sandbox. The inherited 96×48 projection and common group bindings are starting points. The room zoom, movement speeds, axis-aligned formations, hit radii, input timing and camera speed are design choices. In a crowded passage agents can overlap. The solver targets a few hundred units and rectangular obstacles. There is no combat or economy in the demo. Retail parity is unverified.
 
 The [pipeline](../research/PIPELINE.md) describes how to score a change. The [playtest sheet](../research/PLAYTEST.md) separates subjective impressions from observable selection and movement errors. Proposed studies have not been run.
+
+## Reading an order
+
+Right-click to move and Shift-right-click to queue stops. The blue pennant marks the next order, and the numbered brown pennants follow in sequence. The blue line shows one central selected unit’s remaining route. A short dotted connector shows where its formation slot differs from the clicked point. Other units take their own routes and adjust as neighbors move.
+
+![Three queued orders around the training yard walls](waypoints.jpg)

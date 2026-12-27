@@ -22,7 +22,6 @@ let index,
   form = "block",
   timer,
   markers = [],
-  orderPaths = [],
   finished,
   dirty = true,
   ctrl,
@@ -58,11 +57,11 @@ function resize() {
   ctx.setTransform(d, 0, 0, d, 0, 0);
   resetView();
 }
+const destinations = new WeakMap();
 function order(o) {
   const ids = new Set(o.ids),
     members = units.filter((a) => ids.has(a.id));
-  if (!o.queue)
-    orderPaths = orderPaths.filter((p) => !p.ids.some((id) => ids.has(id)));
+
   if (o.kind === "stop") {
     members.forEach((a) => (a.path = []));
     note("Stopped " + members.length + " units");
@@ -75,8 +74,7 @@ function order(o) {
     note("Choose open ground");
     return;
   }
-  const leader = members[Math.floor(members.length / 2)];
-  orderPaths.push({ ids: o.ids, leader, dest });
+  for (const unit of members) destinations.set(unit.path.at(-1), dest);
   markers.push({ dest, t: performance.now() });
   dirty = true;
 }
@@ -226,7 +224,8 @@ function refreshLabels() {
       : room.tip;
 }
 const cameraStore = "rts-movement.camera.v1";
-const panSpeed = $("panSpeed"), edgeWidth = $("edgeWidth");
+const panSpeed = $("panSpeed"),
+  edgeWidth = $("edgeWidth");
 try {
   const saved = JSON.parse(localStorage.getItem(cameraStore) || "{}");
   for (const slider of [panSpeed, edgeWidth])
@@ -248,12 +247,15 @@ for (const control of [panSpeed, edgeWidth, $("edges"), $("trackpad")]) {
   control.oninput = cameraOptions;
   control.onchange = () => {
     try {
-      localStorage.setItem(cameraStore, JSON.stringify({
-        panSpeed: panSpeed.valueAsNumber,
-        edgeWidth: edgeWidth.valueAsNumber,
-        edges: $("edges").checked,
-        trackpad: $("trackpad").checked,
-      }));
+      localStorage.setItem(
+        cameraStore,
+        JSON.stringify({
+          panSpeed: panSpeed.valueAsNumber,
+          edgeWidth: edgeWidth.valueAsNumber,
+          edges: $("edges").checked,
+          trackpad: $("trackpad").checked,
+        }),
+      );
     } catch {
       note("Camera changes apply only to this session.");
     }
@@ -269,7 +271,7 @@ function start(n) {
   room = rooms[index];
   finished = false;
   markers = [];
-  orderPaths = [];
+
   units = spawn(room.n);
   for (const u of units) {
     u.stride = u.walk = 0;
@@ -487,6 +489,89 @@ function showText(id, value) {
   const element = $(id);
   if (element.textContent !== value) element.textContent = value;
 }
+// Route each selected order through the central formation member's real
+// remaining path. Endpoint identity survives queue appends and path shifts.
+function drawRoutes() {
+  const groups = new Map();
+  for (const u of units) {
+    if (!ctrl.selected.has(u.id) || !u.path.length) continue;
+    const last = u.path.at(-1),
+      dest = destinations.get(last);
+    if (!dest) continue;
+    const stops = u.path.filter((p) => destinations.has(p));
+    const offset = stops.reduce((total, pt) => {
+      const at = destinations.get(pt);
+      return total + Math.hypot(pt.x - at.x, pt.y - at.y);
+    }, 0);
+    const old = groups.get(dest);
+    if (
+      !old ||
+      stops.length > old.stops.length ||
+      (stops.length === old.stops.length && offset < old.offset)
+    )
+      groups.set(dest, { u, stops, offset });
+  }
+  ctx.save();
+  ctx.lineJoin = ctx.lineCap = "round";
+  for (const { u, stops } of groups.values()) {
+    const path = new Path2D();
+    for (const pt of [u, ...u.path]) {
+      const p = cam.screen(tile(pt));
+      path.lineTo(p.x, p.y);
+    }
+    ctx.strokeStyle = "#fff6dceb";
+    ctx.lineWidth = 5.5;
+    ctx.stroke(path);
+    ctx.strokeStyle = "#173981";
+    ctx.lineWidth = 3;
+    ctx.stroke(path);
+    ctx.setLineDash([2, 13]);
+    ctx.lineDashOffset = -(animationTime * 26) % 15;
+    ctx.strokeStyle = "#ffda7b";
+    ctx.lineWidth = 2;
+    ctx.stroke(path);
+    ctx.setLineDash([]);
+    stops.forEach((stop, i) => {
+      const p = cam.screen(tile(destinations.get(stop)));
+      const slot = cam.screen(tile(stop));
+      ctx.save();
+      if (Math.hypot(slot.x - p.x, slot.y - p.y) > 10) {
+        ctx.beginPath();
+        ctx.moveTo(slot.x, slot.y);
+        ctx.lineTo(p.x, p.y);
+        ctx.strokeStyle = "#183979aa";
+        ctx.setLineDash([2, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.translate(p.x, p.y);
+      const color = i === 0 ? "#173f9d" : "#834812";
+      ctx.fillStyle = "#fff9e7";
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 10, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = color;
+      const flag = new Path2D("M0 0V-43 L34 -43 L28 -33 L34 -23 H0 Z");
+      ctx.strokeStyle = "#fff9e7";
+      ctx.lineWidth = 4;
+      ctx.stroke(flag);
+      ctx.fill(flag);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke(flag);
+      ctx.fillStyle = "#fff9e7";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "bold 14px Georgia";
+      ctx.fillText(String(i + 1), 14, -32);
+      ctx.restore();
+    });
+  }
+  ctx.restore();
+}
 function draw() {
   ctx.clearRect(0, 0, cam.width, cam.height);
   if (grid) {
@@ -553,26 +638,9 @@ function draw() {
     ctx.fillRect(d.x, d.y, p.x - d.x, p.y - d.y);
     ctx.strokeRect(d.x, d.y, p.x - d.x, p.y - d.y);
   }
+  drawRoutes();
   ctx.strokeStyle = "#183f9b";
   ctx.lineWidth = 2;
-  ctx.setLineDash([5, 6]);
-  const seen = new Set();
-  for (const q of orderPaths) {
-    if (
-      seen.has(q.leader) ||
-      !q.leader.path.length ||
-      !ctrl.selected.has(q.leader.id)
-    )
-      continue;
-    seen.add(q.leader);
-    ctx.beginPath();
-    for (const a of [q.leader, ...q.leader.path]) {
-      const b = cam.screen(tile(a));
-      ctx.lineTo(b.x, b.y);
-    }
-    ctx.stroke();
-  }
-  ctx.setLineDash([]);
   for (const m of markers) {
     const p = cam.screen(tile(m.dest)),
       k = (performance.now() - m.t) / 650;
@@ -653,7 +721,8 @@ function frame(t) {
   const { x, y, zoom } = cam;
   if (!dialog.open) {
     // One viewport per second at 100%, independent of zoom.
-    input.settings.rate = (cam.width * panSpeed.valueAsNumber) / (100 * cam.zoom);
+    input.settings.rate =
+      (cam.width * panSpeed.valueAsNumber) / (100 * cam.zoom);
     input.tick(dt);
     const q = ground(cam);
     if (Math.abs(q.x) > 17 || Math.abs(q.y) > 14)
@@ -691,7 +760,7 @@ function frame(t) {
     markers.length
   ) {
     markers = markers.filter((m) => t - m.t < 650);
-    orderPaths = orderPaths.filter((m) => m.leader.path.length);
+
     draw();
     lastRender = t;
     dirty = false;

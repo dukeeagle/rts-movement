@@ -65,10 +65,67 @@ export class Field {
   private visible(a: Point, b: Point) {
     return !this.obstacles.some((r) => crosses(a, b, r));
   }
+  // Round geometric detours once. Simulation and overlay consume the same
+  // samples. Never round through an explicit queued command destination.
+  private smoothRoute(start: Point, path: Point[]) {
+    const route: Point[] = [];
+    const mix = (a: Point, b: Point, t: number) => ({
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+    });
+    for (let i = 0; i < path.length - 1; i++) {
+      const a = path[i - 1] ?? start,
+        b = path[i],
+        c = path[i + 1];
+      const incoming = distance(a, b),
+        outgoing = distance(b, c);
+      let rounded = false;
+      for (
+        let radius = Math.min(1.35, 0.42 * incoming, 0.42 * outgoing);
+        radius > 0.04;
+        radius *= 0.5
+      ) {
+        const left = mix(b, a, radius / incoming),
+          right = mix(b, c, radius / outgoing);
+        // Extend the tangents beyond the obstacle corner to leave clearance.
+        const p = mix(left, b, 1.48),
+          q = mix(right, b, 1.48);
+        const segment = [left];
+        let clear = true;
+        for (let j = 1; j <= 12; j++) {
+          const t = j / 12;
+          const middle = mix(p, q, t);
+          const v =
+            j === 12
+              ? right
+              : mix(
+                  mix(mix(left, p, t), middle, t),
+                  mix(middle, mix(q, right, t), t),
+                  t,
+                );
+          if (!this.valid(v) || !this.visible(segment[j - 1], v)) {
+            clear = false;
+            break;
+          }
+          segment.push(v);
+        }
+        if (clear) {
+          route.push(...segment);
+          rounded = true;
+          break;
+        }
+      }
+      if (!rounded) route.push(b);
+    }
+    route.push(path[path.length - 1]);
+    return route;
+  }
   route(a: Point, b: Point): Point[] {
     if (!this.valid(b)) return [];
     if (this.visible(a, b)) return [b];
     const nodes = [a, b, ...this.corners],
+      // Euclidean distance is admissible for this visibility graph.
+      remaining = nodes.map((p) => distance(p, b)),
       cost = nodes.map(() => Infinity),
       from = nodes.map(() => -1),
       done = new Set<number>();
@@ -76,7 +133,11 @@ export class Field {
     while (true) {
       let u = -1;
       for (let i = 0; i < nodes.length; i++)
-        if (!done.has(i) && cost[i] < (u < 0 ? Infinity : cost[u])) u = i;
+        if (
+          !done.has(i) &&
+          cost[i] + remaining[i] < (u < 0 ? Infinity : cost[u] + remaining[u])
+        )
+          u = i;
       if (u < 0) return [];
       if (u === 1) break;
       done.add(u);
@@ -90,7 +151,7 @@ export class Field {
     }
     const path: Point[] = [];
     for (let i = 1; i > 0; i = from[i]) path.unshift(nodes[i]);
-    return path;
+    return this.smoothRoute(a, path);
   }
   // Stable spatial ordering keeps neighboring troops together across orders.
   order(units: Agent[], at: Point, form: Formation, queue = false) {

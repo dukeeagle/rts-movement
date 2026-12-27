@@ -66,3 +66,21 @@ assert.deepEqual([...c.selected], [31, 7]);
 console.log(
   "Box edges, reverse drag, actor order and queued destinations passed",
 );
+
+// Sample the actual travelled segments, including the seams into the curve.
+const maze = new Field(14, 14, [{ x: 0, y: 0, w: 3, h: 4 }]);
+const scout = { x: -6, y: 0, speed: 4, heading: 0, id: 1, path: [] };
+assert(maze.order([scout], { x: 6, y: 0 }, "block"));
+assert(scout.path.length > 3);
+assert(maze.order([scout], { x: 6, y: 6 }, "block", true));
+const queued = structuredClone(scout.path);
+assert.equal(maze.order([scout], { x: 0, y: 0 }, "block"), false);
+assert.deepEqual(scout.path, queued);
+let reached = false;
+for (let tick = 0; tick < 600 && scout.path.length; tick++) {
+  maze.step([scout], 1 / 60);
+  assert(maze.valid(scout));
+  if (Math.hypot(scout.x - 6, scout.y) < 0.07) reached = true;
+}
+assert(reached);
+assert.deepEqual([scout.x, scout.y, scout.path], [6, 6, []]);
