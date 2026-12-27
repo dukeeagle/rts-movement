@@ -14,7 +14,7 @@ Open the downloaded file in a desktop browser. Everything runs offline.
 
 Drag a box around the squad. Units turn gold as the box reaches them and green when you release. Right-click to move. Hold Shift to queue another destination.
 
-![A Shift-drag adds gold units to the green selection](docs/inspect.png)
+![Shift-drag, save cavalry and infantry groups, queue waypoints and change formations](docs/controls.gif)
 
 - **Double-click** a knight to select the cavalry in view.
 - **Ctrl + 1** saves a group. Tap **1** twice to find it.
