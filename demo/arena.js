@@ -811,7 +811,7 @@ export function arena(canvas, present) {
     );
     joint(
       k, ARM_R, CHEST, -0.18, 0.515, 0, 0, 0.012 * heft, 0,
-      -0.1 * w - 0.38 * c - 0.42 * heft + 0.03 * breath, 0, 0,
+      -0.1 * w - 0.38 * c - 0.42 * heft + 0.03 * breath + (a.swing ?? 0), 0, 0,
     );
     joint(
       k, ARM_L, CHEST, 0.18, 0.515, 0, 0, 0, 0,
