@@ -278,6 +278,11 @@ export function bindControls(
     get grab() {
       return grabHeld;
     },
+    // A press is still pointing at the same object until it becomes a
+    // drag. Dropping hover on pointerdown flashes the underlying terrain.
+    get pointing() {
+      return !grabHeld && !down?.drag ? mouse : null;
+    },
     get mouse() {
       return mouse;
     },

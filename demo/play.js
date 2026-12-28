@@ -233,7 +233,7 @@ window.addEventListener("keydown", () => {
 });
 let hovered = null;
 function hoverId() {
-  return input.mouse && !input.down && !input.grab ? hit(input.mouse) : null;
+  return input.pointing ? hit(input.pointing) : null;
 }
 canvas.addEventListener("pointerleave", () => (dirty = true));
 canvas.addEventListener("lostpointercapture", () => (dirty = true));
