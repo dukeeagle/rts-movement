@@ -27,6 +27,21 @@ jobs:
           cd rts-movement
           bun install --frozen-lockfile
           bun run build
+          bunx playwright install --with-deps chromium
+      - name: Verify movement and browser interactions
+        working-directory: rts-movement
+        env:
+          RTS_REPORT: output/parity.json
+        run: bun run parity
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: movement-parity-${{ github.run_id }}-${{ github.run_attempt }}
+          path: rts-movement/output/parity.json
+          retention-days: 14
+      - name: Build static site
+        working-directory: rts-movement
+        run: |
           bun run check
           mkdir site
           cp Play.html site/index.html
