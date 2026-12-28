@@ -675,6 +675,37 @@ export function movementChecks(api, check) {
     },
   );
   check(
+    "soft-passing",
+    "Routing",
+    "Keep resting and moving units within one tick of travel during soft separation",
+    () => {
+      const field = new Field(5, 5, []);
+      const actor = (id, x, y, speed) => ({
+        id, x, y, speed, heading: 0, path: [{ x: 2, y }],
+      });
+      // A faster unit catches up just as the leader uses its full stride.
+      // Even a small forward correction would exceed the leader's budget.
+      const lead = actor(1, 0, 0, 3);
+      const follow = actor(2, -0.5, 0, 4.2);
+      field.step([lead, follow], 1 / 60);
+      assert(Math.abs(lead.x - lead.speed / 60) < 1e-9);
+
+      // A worker holds a work position while another unit walks past.
+      const worker = actor(3, 0, 0, 3);
+      const mover = actor(4, -0.7, 0.04, 3);
+      for (let i = 0; i < 100; i++) {
+        worker.path = Math.hypot(worker.x, worker.y) > 0.12
+          ? [{ x: 0, y: 0 }]
+          : [];
+        const { x, y } = worker;
+        field.step([worker, mover], 1 / 60);
+        assert(Math.hypot(x - worker.x, y - worker.y) <= worker.speed / 60 + 1e-9);
+      }
+      assert.equal(mover.x, 2);
+      assert(Math.hypot(worker.x, worker.y) <= 0.12);
+    },
+  );
+  check(
     "passing",
     "Routing",
     "Maintain separation and speed limits in head-on traffic",

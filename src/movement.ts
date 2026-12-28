@@ -903,12 +903,18 @@ export class Field {
           const s = unit === a ? 1 : -1,
             p = { x: unit.x + s * dx, y: unit.y + s * dy };
           const index = s === 1 ? i : j;
-          const start = starts[index];
-          if (
-            unit.path.length &&
-            distance(start, p) > (limits?.get(unit) ?? unit.speed * dt) * 0.8
-          )
+          const budget = limits?.get(unit) ?? unit.speed * dt;
+          if (unit.path.length && distance(starts[index], p) > budget * 0.8)
             continue;
+          // Steering and all pair corrections share a tick's travel budget.
+          // A resting worker can yield to passing traffic at walking speed.
+          const origin = before[index];
+          const travel = distance(origin, p);
+          if (travel > budget) {
+            const scale = budget / travel;
+            p.x = origin.x + (p.x - origin.x) * scale;
+            p.y = origin.y + (p.y - origin.y) * scale;
+          }
           if (
             this.valid(p) &&
             // The endpoint alone can hide a diagonal cut across a corner.
