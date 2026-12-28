@@ -208,29 +208,43 @@ export function movementChecks(api, check) {
   );
   // Both squads use contact resolution. Time starts when orders issue,
   // and arrival requires ten ticks within half a radius of the exact slot.
-  function traffic(n, gap, reverse = false) {
+  function traffic(n, gap, reverse = false, splitSeed) {
+    const split = splitSeed !== undefined;
+    let rng = splitSeed;
     const walls = gap
       ? [-1, 1].map((i) => ({
           x: 0,
           y: i * (4 + gap / 4),
-          w: 2.5,
+          w: split ? 1 : 2.5,
           h: 8 - gap / 2,
         }))
       : [];
     const field = new Field(8, 8, walls);
     const squad = spawn(n * 2);
     for (const [i, u] of squad.entries()) {
+      if (split) {
+        // Two six-wide files, each slightly off the grid. One approach
+        // used to bounce at the corner, the other wedged 17 units.
+        const side = i < n ? -1 : 1;
+        rng = (Math.imul(1664525, rng) + 1013904223) >>> 0;
+        const offset = (rng / 2 ** 32 - 0.5) * 0.08;
+        u.x = side * (5 + Math.floor((i % n) / 6) * 0.75);
+        u.y = side * (((i % 6) - 2.5) * 0.72 + offset);
+        u.speed = 3;
+        continue;
+      }
       const rank = ((i % n) - (n - 1) / 2) * 0.69;
       u.speed = (i % n) % 2 ? 3.7 : 4.4;
       u.x = i < n ? -5 : gap ? 5 : rank;
       u.y = i < n || gap ? rank : 5;
     }
-    assert(field.order(squad.slice(0, n), { x: 5, y: 0 }, "line"));
+    const shape = split ? "split" : "line";
+    assert(field.order(squad.slice(0, n), { x: 5, y: 0 }, shape));
     assert(
       field.order(
         squad.slice(n),
         gap ? { x: -5, y: 0 } : { x: 0, y: -5 },
-        "line",
+        shape,
       ),
     );
     if (reverse) {
@@ -242,6 +256,7 @@ export function movementChecks(api, check) {
       still: 0,
       wait: 0,
       arrived: null,
+      reversals: [],
     }));
     let overlap = 0,
       maxWait = 0,
@@ -255,6 +270,18 @@ export function movementChecks(api, check) {
         assert(field.valid(u));
         const travel = Math.hypot(u.x - prev[i].x, u.y - prev[i].y);
         assert(travel <= u.speed / 60 + 1e-8);
+        if (split) {
+          const dx = u.x - prev[i].x, dy = u.y - prev[i].y;
+          const moving = u.speed / 60 / 5;
+          if (travel > moving && rec.travel > moving &&
+              dx * rec.dx + dy * rec.dy < -0.85 * travel * rec.travel) {
+            rec.reversals.push(t);
+            assert(rec.reversals.length < 4 || t - rec.reversals.at(-4) >= 30,
+              "Split file repeatedly reversed near a gate");
+          }
+          Object.assign(rec, { dx, dy, travel });
+          if (t === 300) assert(u.x * rec.goal.x > 0, "Split file never crossed the gate");
+        }
         rec.wait =
           u.path.length && travel < field.radius / 120 ? rec.wait + 1 : 0;
         maxWait = Math.max(maxWait, rec.wait);
@@ -280,6 +307,7 @@ export function movementChecks(api, check) {
     const detail =
       squad.length +
       (reverse ? " actors in reverse order" : " actors") +
+      (split ? " in split files (seed " + splitSeed + ")" : "") +
       (gap ? " through " + gap + " tiles" : "") +
       ", " +
       missed.length +
@@ -318,6 +346,8 @@ export function movementChecks(api, check) {
         traffic(6, 1.5),
         traffic(6, 1.5, true),
         traffic(6, 2.5),
+        traffic(12, 2.5, false, 12),
+        traffic(12, 2.5, false, 21),
       ].join(". "),
   );
   function controller() {

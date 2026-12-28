@@ -794,10 +794,15 @@ export class Field {
       if (this.detour(a, a, blocker, agents, "blocked")) break;
   }
 
-  // Check the floor between two files. Inside a narrow passage there is
-  // room to pass but no space to fan back out into ranks until the exit.
-  private narrowGate(x: number, y: number, horizontal: boolean) {
-    const diameter = 2 * this.radius;
+  // Return the usable width when the facing files constrain each other.
+  // The obstacles already include clearance for one body.
+  private constrainedWidth(
+    x: number,
+    y: number,
+    horizontal: boolean,
+    goal: Point,
+    incoming: Point,
+  ) {
     let left = Infinity,
       right = Infinity;
     for (const wall of this.nearby(x, y)) {
@@ -812,8 +817,16 @@ export class Field {
       if (side > 0) right = Math.min(right, side - half);
       else left = Math.min(left, -side - half);
     }
-    const room = left + right;
-    return room >= diameter && room <= 2 * diameter;
+    const width = left + right;
+    if (width === Infinity) return;
+    if (width > 4 * this.radius) {
+      // Straight files have room to pass. A file turning around the
+      // exit post still needs space to clear the opposing front rank.
+      const a = horizontal ? goal.y - y : goal.x - x;
+      const b = horizontal ? incoming.y - y : incoming.x - x;
+      if (Math.min(a, b) >= -left && Math.max(a, b) <= right) return;
+    }
+    return width;
   }
 
   // Pick a consistent side before opposing files fill the entire gap.
@@ -843,15 +856,27 @@ export class Field {
       const side = nx * dy - ny * dx;
       if (ahead < 0 || ahead > 6 * d || side > d || side < -2 * d) continue;
       if (nx * (other.x - p.x) + ny * (other.y - p.y) >= 0) continue;
-      if (
-        !this.narrowGate(
-          (step.x + p.x) / 2,
-          (step.y + p.y) / 2,
-          Math.abs(nx) > Math.abs(ny),
-        )
-      )
-        continue;
-      pressure = Math.max(pressure, Math.min(1, (d - side) / d));
+      const room = this.constrainedWidth(
+        (step.x + p.x) / 2,
+        (step.y + p.y) / 2,
+        Math.abs(nx) > Math.abs(ny),
+        goal,
+        other,
+      );
+      if (room === undefined || room < d) continue;
+      let squeeze = Math.min(1, (d - side) / d);
+      // Wider passages can carry separate files. Only bias a pair that
+      // can make contact in the next two ticks. Ramp up continuously so
+      // a sidestep doesn't snap back as soon as bodies stop touching.
+      if (room > 2 * d) {
+        const lookahead = 2 * (step.budget + p.budget);
+        if (!lookahead || side < -d) continue;
+        const gap = length2D(dx, dy);
+        if (gap >= d + lookahead) continue;
+        squeeze *=
+          Math.min(1, (d + lookahead - gap) / lookahead) * ((2 * d) / room);
+      }
+      pressure = Math.max(pressure, squeeze);
       if (pressure === 1) break;
     }
     if (!pressure) return;
