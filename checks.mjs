@@ -792,6 +792,9 @@ export function movementChecks(api, check) {
         }
         layouts++;
       }
+      // Four neighbors used to close the center slot while its owner
+      // was still behind the returning file at a shared bend.
+      cross(7, 3.5, 1.9, 4.4, -0.63, 2.4, "block", -0.88, 0.67);
       for (const n of [2, 3, 4, 5, 6])
         for (const h of [1.3, 1.95, 2.4])
           for (const w of [0.58, 1.25])

@@ -415,6 +415,54 @@ export class Field {
             ((1 + (this.radius * 2) / gap) * (front - depth)) / sorted[i].speed,
         );
       }
+      if (tight && delays && rows >= 3 && cols >= 3) {
+        // Four neighbors can seal an interior slot while its owner is
+        // still rounding a bend. Estimate positions at the first turn
+        // using the planned pace, before contact corrections.
+        const waits = delays;
+        const legs = plans.map((path, i) => {
+          if (path.length < 2) return;
+          const a = start(sorted[i]);
+          const time =
+            (distance(a, path[0]) * (duration + waits[i])) / lengths[i];
+          if (!(time > 0)) return;
+          return {
+            a, time, exit: path[path.length - 2],
+            vx: (path[0].x - a.x) / time,
+            vy: (path[0].y - a.y) / time,
+          };
+        });
+        for (let i = 0; i < n; i++) {
+          const leg = legs[i];
+          if (!leg) continue;
+          let neighbors = 0, shared = 0, crowded = false;
+          for (let j = 0; j < n; j++) {
+            if (Math.abs(distance(slots[i], slots[j]) - gap) > 1e-6) continue;
+            neighbors++;
+            const other = legs[j];
+            if (!other || distance(leg.exit, other.exit) >= 2 * this.radius)
+              continue;
+            shared++;
+            // Only a nearby trailing file can overtake the inner unit
+            // and close its approach before the scheduled landing.
+            if (
+              (waits[j] - waits[i]) * sorted[i].speed < gap ||
+              distance(leg.a, other.a) >= 4 * this.radius
+            )
+              continue;
+            const t = Math.min(leg.time, other.time);
+            if (
+              length2D(
+                leg.a.x - other.a.x + (leg.vx - other.vx) * t,
+                leg.a.y - other.a.y + (leg.vy - other.vy) * t,
+              ) < this.radius
+            )
+              crowded = true;
+          }
+          // Join the front rank only when two neighbors share the exit.
+          if (neighbors === 4 && shared >= 2 && crowded) waits[i] = 0;
+        }
+      }
       if (duration > 0)
         plans.forEach((path, i) => {
           const pace = Math.min(
