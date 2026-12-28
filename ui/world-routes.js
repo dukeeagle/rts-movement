@@ -41,9 +41,10 @@ export function worldRoutes(T, parent, yaw=0) {
     bar(x+dx/2,z+dz/2,y,len+.015,width+.024,.002,a,ink);
     bar(x+dx/2,z+dz/2,y+.003,len+.008,width,.002,a,color);
   }
-  function ring(p,r,color){
+  function ring(p,r,color,broken=false){
     const step=Math.PI/12;
     for(let i=0;i<24;i++){
+      if(broken && i%4===3)continue;
       const a=i*step,dx=r*Math.cos(a),dz=r*Math.sin(a);
       stroke(p.x+dx,p.y+dz,r*Math.cos(a+step)-dx,r*Math.sin(a+step)-dz,.024,color,2);
     }
@@ -76,7 +77,7 @@ export function worldRoutes(T, parent, yaw=0) {
   }
   // Use the world point as identity when the queue advances and renumbers.
   let planted = new Map();
-  function pennant(p,index,pending,time,age){
+  function pennant(p,index,pending,time,age,marker){
     let flag=flags[used++];
     if(!flag){
       const canvas=document.createElement("canvas");
@@ -93,14 +94,16 @@ export function worldRoutes(T, parent, yaw=0) {
     }
     const {mesh,ctx}=flag;
     const active = index === 1 && !pending;
-    const key=index+":"+pending;
+    const target = marker === "attack";
+    const key=index+":"+pending+":"+marker;
     if(flag.key!==key){
       flag.key=key;
       ctx.clearRect(0,0,128,96);
       ctx.beginPath();
       ctx.moveTo(3,4);ctx.lineTo(123,4);ctx.lineTo(103,48);ctx.lineTo(123,92);ctx.lineTo(3,92);ctx.closePath();
       const cloth=ctx.createLinearGradient(0,0,125,0);
-      const colors=active ? ["#142e68","#2a62b6","#153574","#2657a2"]
+      const colors=target ? ["#711b18","#c74927","#8b2018","#af3821"]
+        : active ? ["#142e68","#2a62b6","#153574","#2657a2"]
         : ["#522d1b","#995320","#693313","#965226"];
       [0,.32,.73,1].forEach((at,i)=>cloth.addColorStop(at,colors[i]));
       ctx.fillStyle=cloth;
@@ -115,7 +118,7 @@ export function worldRoutes(T, parent, yaw=0) {
     // A quick downward plant and short rebound. Pin the hoist and let a
     // travelling fold grow towards the forked end, keeping the number legible.
     const settle=pending ? 0 : Math.max(0,1-age/.26);
-    let h=(active?.78:.71)-.17*settle*settle*Math.cos(age*23);
+    let h=(target ? 1.24 : active ? .78 : .71)-.17*settle*settle*Math.cos(age*23);
     const scale=active?1:.9;
     for (let i=0;i<used-1;i++) {
       const other=flags[i].mesh.position;
@@ -134,10 +137,10 @@ export function worldRoutes(T, parent, yaw=0) {
     mesh.position.set(p.x+.22*scale*Math.cos(yaw),h-.18*scale,p.y+.22*scale*Math.sin(yaw));
     bar(p.x,p.y,h/2,.035,.035,h,0,ink);
     bar(p.x,p.y,h+.01,.065,.065,.065,0,gold);
-    ring(p,.15,active?cream:gold);
+    ring(p,target ? .34 : marker ? .22 : .15,target ? red : active ? cream : gold,!!marker);
     if(!pending && age<.32)ring(p,.15+.19*(1-age/.32)**2,gold);
   }
-  return function update(units,selected,time,preview,ignore){
+  return function update(units,selected,time,preview,ignore,markers=[]){
     count=used=0;
     const starts=new Map();
     for(const {unit,path} of routeGroups(units,selected)){
@@ -159,9 +162,14 @@ export function worldRoutes(T, parent, yaw=0) {
       if(!selected.has(u.id)||!u.path.length||u.path.at(-1).destination||ignore?.has(u.id))continue;
       trail([u,...u.path],time,cream);
     }
+    // Later orders have a known destination but no solved route yet.
+    // Keep these pins in the same depth-tested batch as the active route.
+    for(const {at,index,kind} of markers)pennant(at,index,true,time,0,kind);
     if(preview){
       const {to,field,formation}=preview;
-      const plans=units.filter(u=>selected.has(u.id)).map(u=>({...u,path:u.path.slice()}));
+      const plans=units
+        .filter(u=>selected.has(u.id)&&!preview.deferred?.has(u.id))
+        .map(u=>({...u,path:u.path.slice()}));
       if(plans.length){
         const before=new Map(plans.map(u=>[u.id,u.path.length]));
         const valid=field.order(plans,to,formation,true);
@@ -173,7 +181,7 @@ export function worldRoutes(T, parent, yaw=0) {
         }
         ring(to,.17,valid?gold:red);
         if(!valid)for(const d of [-.08,.08])stroke(to.x-.08,to.y-d,.16,2*d,.035,red,2);
-      }
+      }else if(preview.deferred?.size)ring(to,.17,field.valid(to)?gold:red,true);
     }
     planted=starts;
     for(let i=used;i<flags.length;i++)flags[i].mesh.visible=false;

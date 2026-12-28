@@ -4,6 +4,8 @@ export function previewOrders(field, units, orders) {
   const actors = units.map(u => ({ ...u, path: u.path.slice() }));
   for (const order of orders) {
     if (!order.ids?.length) continue;
+    // An appended target waits for the current terrain path to finish.
+    if (order.kind === "attack" && order.queue) continue;
     const group = actors.filter(u => order.ids.includes(u.id));
     if (order.kind === "move") {
       for (const herd of [true, false]) {

@@ -32,3 +32,11 @@ test("Invalid destinations, replacement, stop and sheep orders", () => {
   assert.equal(routes(previewOrders(field, next, [{ kind: "stop", ids }])).length, 0);
   assert.equal(routes(next).length, 1);
 });
+
+test("Only an immediate target replaces the paused movement preview", () => {
+  const move = order(4, 0);
+  const attack = { kind: "attack", ids, target: 33 };
+  const march = previewOrders(field, actors, [move]);
+  assert.deepEqual(previewOrders(field, actors, [move, { ...attack, queue: true }]), march);
+  assert.equal(routes(previewOrders(field, actors, [move, attack])).length, 0);
+});
