@@ -6,7 +6,12 @@ export function marchChecks({ Field, scheduleMarch }, check) {
   const field = new Field(17, 14, gate.walls);
   const dt = 1 / 60;
 
-  function follow(field, units, limit, eastbound = units.length) {
+  function follow(
+    field,
+    units,
+    limit,
+    { eastbound = units.length, pending = true } = {},
+  ) {
     const slots = units.map((u) => u.path.at(-1));
     assert.equal(new Set(slots.map((p) => p.x + "," + p.y)).size, units.length);
     let minimum = Infinity,
@@ -15,7 +20,10 @@ export function marchChecks({ Field, scheduleMarch }, check) {
     let restored;
     while (units.some((u) => u.path.length) && tick < limit) {
       if (tick === 30) {
-        assert(units.some((u) => u.path[0]?.waitTicks));
+        assert.equal(
+          units.some((u) => u.path[0]?.waitTicks),
+          pending,
+        );
         restored = JSON.parse(JSON.stringify(units));
       }
       const before = units.map(({ x, y, path }) => ({
@@ -125,7 +133,9 @@ export function marchChecks({ Field, scheduleMarch }, check) {
           { maxTicks: 6000 },
         ),
       );
-      return follow(field, [...east, ...west], 6000, east.length);
+      return follow(field, [...east, ...west], 6000, {
+        eastbound: east.length,
+      });
     },
   );
   check(
@@ -166,6 +176,45 @@ export function marchChecks({ Field, scheduleMarch }, check) {
         goals,
       );
       return result;
+    },
+  );
+  check(
+    "diagonalMarch",
+    "Routing",
+    "Keep neighboring slots through a diagonal turn and free a boxed-in rank",
+    () => {
+      const open = new Field(16, 14, []);
+      function settle(units, at, maxWait, limit) {
+        const preview = structuredClone(units);
+        assert(open.order(preview, at, "block"));
+        assert(scheduleMarch(open, [{ units, at }]));
+        assert(units.every((u) => (u.path[0].waitTicks ?? 0) <= maxWait));
+        const result = follow(open, units, limit, { pending: false });
+        assert.deepEqual(
+          units.map((u) => [u.x, u.y]),
+          preview.map((u) => [u.path.at(-1).x, u.path.at(-1).y]),
+        );
+        return result;
+      }
+      // Independently sorting starts and slots held one corner for 334 ticks.
+      const square = spawn(25).map((u, i) => ({
+        ...u,
+        x: ((i % 5) - 2) * 0.75,
+        y: (Math.floor(i / 5) - 2) * 0.7,
+        speed: 1.5,
+      }));
+      // The staggered columns box in a middle unit if we always start
+      // with the farthest slots. The old fallback waited up to 29 ticks.
+      const columns = spawn(11).map((u, i) => ({
+        ...u,
+        x: ((i % 4) - 1.5) * 0.7,
+        y: (Math.floor(i / 4) - 1) * 0.7 + (i % 2) * 0.75,
+        speed: 3,
+      }));
+      return [
+        settle(square, { x: 4.8, y: -5 }, 0, 290),
+        settle(columns, { x: 3.5, y: 0 }, 15, 90),
+      ].join(". ");
     },
   );
   check(

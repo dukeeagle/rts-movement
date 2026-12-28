@@ -1,3 +1,4 @@
+import { length2D } from "./geometry.js";
 import type { Point } from "./index.js";
 import { Field, type Agent, type Formation } from "./movement.js";
 
@@ -74,9 +75,8 @@ function intersects(a: Track, b: Track, separation: number) {
   return false;
 }
 
-// Visit the front of a formation first and fill its farthest slots first.
-// The incoming actors can then leave the start and reach the rear of the
-// destination without cutting through ranks that have already parked.
+// Fill the farthest slots first so incoming actors can reach the rear
+// without cutting through ranks that have already parked.
 function ranks(field: Field, { units, at, form = "block" }: MarchOrder) {
   const preview = units.map((u) => ({ ...u, path: [] as Agent["path"] }));
   if (!field.order(preview, at, form)) return;
@@ -84,11 +84,21 @@ function ranks(field: Field, { units, at, form = "block" }: MarchOrder) {
   const dy = at.y - units.reduce((n, u) => n + u.y, 0) / units.length;
   const front = (a: Point, b: Point) =>
     (b.x - a.x) * dx + (b.y - a.y) * dy || (a.y - b.y) * dx - (a.x - b.x) * dy;
+  const pairs = preview
+    .map((u, i) => ({ unit: units[i], slot: u.path.at(-1)! }))
+    .sort((a, b) => front(a.slot, b.slot));
   return {
     units: [...units].sort((a, b) => front(a, b) || a.id - b.id),
-    slots: preview.map((u) => u.path.at(-1)!).sort(front),
+    front,
+    slots: pairs.map((p) => p.slot),
+    paired: preview.every((u) => u.path.length === 1)
+      ? pairs.map((p) => p.unit)
+      : undefined,
   };
 }
+
+const distance = (a: Point, b: Point) => length2D(a.x - b.x, a.y - b.y);
+type Plan = Required<Options> & { field: Field; movers: Agent[]; pace: number };
 
 /** Replace all participating orders together, or leave them all unchanged.
  * Pass every stationary bystander and step at the planned dt with contacts.
@@ -115,6 +125,48 @@ export function scheduleMarch(
     if (!group) return false;
     groups.push(group);
   }
+  const plan = { field, movers, pace, dt, stationary, maxTicks };
+  // Sorting starts and slots independently can mirror a formation on
+  // a diagonal turn. Try Field.order's spatial pairing for a single
+  // unobstructed order if it reduces travel. Keep the rank plan as a
+  // fallback if waiting bodies force a longer detour or block a slot.
+  if (groups.length === 1 && !stationary.length && !field.travel) {
+    const { units, slots, paired, front } = groups[0];
+    if (paired) {
+      const total = (actors: Agent[]) =>
+        actors.reduce((n, a, i) => n + distance(a, slots[i]), 0);
+      const budget = total(units);
+      if (total(paired) < budget - 1e-7) {
+        if (reserve([{ units: [...paired], slots: [...slots] }], plan, budget))
+          return true;
+        // A rear unit may be boxed in until a neighbor moves. Try once
+        // in order of the route midpoints, keeping exactly the same pairs.
+        const middle = paired
+          .map((unit, i) => ({
+            unit,
+            slot: slots[i],
+            x: (unit.x + slots[i].x) / 2,
+            y: (unit.y + slots[i].y) / 2,
+          }))
+          .sort(front);
+        if (middle.some((p, i) => p.unit !== paired[i])) {
+          const retry = {
+            units: middle.map((p) => p.unit),
+            slots: middle.map((p) => p.slot),
+          };
+          if (reserve([retry], plan, budget)) return true;
+        }
+      }
+    }
+  }
+  return reserve(groups, plan);
+}
+
+function reserve(
+  groups: { units: Agent[]; slots: Point[] }[],
+  { field, movers, pace, dt, stationary, maxTicks }: Plan,
+  budget = Infinity,
+) {
   // Each path avoids the starts of all later actors and the occupied final
   // slots of all earlier actors.
   const occupancy = new Map<Agent, Point>(movers.map((u) => [u, u]));
@@ -165,6 +217,11 @@ export function scheduleMarch(
         .route(unit, goal)
         .map((p) => ({ ...p, pace }));
       if (!path.length) return false;
+      if (budget !== Infinity) {
+        for (const [i, p] of path.entries())
+          budget -= distance(i ? path[i - 1] : unit, p);
+        if (budget < -1e-7) return false;
+      }
       const trial = { ...unit, path: [...path] };
       const moves: Sweep[] = [];
       while (trial.path.length) {
