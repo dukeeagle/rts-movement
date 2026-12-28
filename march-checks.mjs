@@ -10,7 +10,7 @@ export function marchChecks({ Field, scheduleMarch }, check) {
     field,
     units,
     limit,
-    { eastbound = units.length, pending = true } = {},
+    { eastbound = units.length, pending = true, ordinary = false } = {},
   ) {
     const slots = units.map((u) => u.path.at(-1));
     assert.equal(new Set(slots.map((p) => p.x + "," + p.y)).size, units.length);
@@ -70,7 +70,10 @@ export function marchChecks({ Field, scheduleMarch }, check) {
       if (east && west) shared++;
       tick++;
     }
-    assert(Math.sqrt(minimum) >= 2 * field.radius);
+    // Scheduled sweeps never cross. An ordinary march allows the same
+    // contact tolerance as the smaller two-way gate experiments.
+    const tolerance = ordinary ? 0.001 : 0;
+    assert(Math.sqrt(minimum) >= 2 * field.radius - tolerance);
     assert.deepEqual(restored, units);
     for (const [i, u] of units.entries()) {
       assert.equal(u.path.length, 0, "Unfinished slot for " + u.id);
@@ -98,16 +101,10 @@ export function marchChecks({ Field, scheduleMarch }, check) {
       const at = gate.goals[0];
       const baseline = spawn(gate.n);
       assert(field.order(baseline, at, "block"));
-      for (let t = 0; t < 1500; t++) field.step(baseline, dt, true);
-      const unfinished = baseline.filter((u) => u.path.length).length;
+      const ordinary = follow(field, baseline, 1500, { pending: false, ordinary: true });
       const units = spawn(gate.n);
       assert(scheduleMarch(field, [{ units, at }], { maxTicks: 1500 }));
-      return (
-        follow(field, units, 1500) +
-        ". Ordinary hard-contact move had " +
-        unfinished +
-        " unfinished at tick 1,500."
-      );
+      return "Scheduled " + follow(field, units, 1500) + ". Ordinary " + ordinary;
     },
   );
   check(

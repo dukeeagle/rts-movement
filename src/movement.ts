@@ -34,6 +34,12 @@ type Motion = Point & {
 };
 type Contact = { i: number; j: number; x: number; y: number; span: number };
 const endpoint = (p: Waypoint) => p.destination || p.routed;
+// A mixed file can carry two speeds. In a crowd the outside ranks
+// must pass the bend before the rear ranks close their slots.
+const column = (p?: Waypoint) =>
+  p?.pace !== undefined && p.contactPace !== undefined && p.march !== "reserved"
+    ? p.destination
+    : undefined;
 const distance = (a: Point, b: Point) => length2D(a.x - b.x, a.y - b.y);
 export const inside = (p: Point, r: Rect) =>
   Math.abs(p.x - r.x) < r.w / 2 && Math.abs(p.y - r.y) < r.h / 2;
@@ -391,14 +397,12 @@ export class Field {
     // short inside route doesn't strand the outer file behind its own line.
     const mixed = sorted.some((u) => u.speed !== sorted[0].speed);
     // Diagonally adjacent slots can seal off an inner slot while its owner
-    // is still rounding a bend. Let the leading files land first. Keep mixed
-    // speeds, explicit synchronization and the soft solver unchanged.
+    // is still rounding a bend. Let leading files land first. An explicit
+    // request to synchronize the whole formation takes precedence.
     // Staggered files overlap by half a column on alternating rows.
     const tight =
-      !mixed &&
       !synchronize &&
-      cols >= 2 &&
-      rows >= 2 &&
+      Math.min(cols, rows) >= (mixed ? 3 : 2) &&
       gap * (form === "staggered" ? Math.sqrt(1.25) : Math.SQRT2) <
         4 * this.radius &&
       plans.some((p) => p.length > 1);
@@ -421,31 +425,56 @@ export class Field {
         const depths = slots.map(
           (p) => ((p.x - cx) * ax + (p.y - cy) * ay) / mag,
         );
-        const front = Math.max(...depths);
-        // For each rank of depth allow one stride plus a body of clearance.
-        delays = depths.map(
-          (depth, i) =>
-            ((1 + (this.radius * 2) / gap) * (front - depth)) / sorted[i].speed,
-        );
+        // Estimate how many files converge on the busier side of a turn.
+        // A mixed column has to leave room for slower units to reach their
+        // slots. Let the outer files peel away before closing the center.
+        let files = 1;
+        if (mixed) {
+          let left = 0,
+            right = 0;
+          const offsets = slots.map(
+            (p) => ((p.x - cx) * ay - (p.y - cy) * ax) / mag,
+          );
+          for (let i = 0; i < n; i++) {
+            if (plans[i].length === 1) continue;
+            if (offsets[i] < 0) left++;
+            else right++;
+          }
+          const span = Math.max(...depths) - Math.min(...depths);
+          const ranks = 1 + Math.round(span / gap);
+          files = Math.ceil(Math.max(left, right) / ranks);
+          for (let i = 0; i < n; i++)
+            depths[i] = depths[i] * files + Math.abs(offsets[i]);
+        }
+        if (!mixed || files > 1) {
+          const front = Math.max(...depths);
+          const speed = Math.min(...sorted.map((u) => u.speed));
+          // Allow one stride plus a body of clearance per file.
+          delays = depths.map(
+            (depth) => ((1 + (this.radius * 2) / gap) * (front - depth)) / speed,
+          );
+        }
       }
       if (duration > 0)
         plans.forEach((path, i) => {
           // Four neighbors can seal off an interior slot while its owner
           // rounds a bend. Let that unit walk at full speed.
-          if (tight && rows >= 3 && cols >= 3 && path.length > 1) {
+          if (!mixed && tight && rows >= 3 && cols >= 3 && path.length > 1) {
             let neighbors = 0;
             for (const p of slots)
               if (Math.abs(distance(slots[i], p) - gap) <= 1e-6) neighbors++;
             if (neighbors === 4) return;
           }
-          const pace = Math.min(
-            sorted[i].speed,
-            lengths[i] / (duration + (delays?.[i] ?? 0)),
-          );
-          if (pace > 0)
-            plans[i] = path.map((p) =>
-              tight ? { ...p, contactPace: pace } : { ...p, pace },
+          const pace = Math.min(sorted[i].speed, lengths[i] / duration);
+          if (!pace) return;
+          const timing: Pick<Waypoint, "pace" | "contactPace"> = {};
+          if (mixed || synchronize) timing.pace = pace;
+          if (delays)
+            timing.contactPace = Math.min(
+              sorted[i].speed,
+              lengths[i] / (duration + delays[i]),
             );
+          plans[i] = path.map((p) => ({ ...p, ...timing }));
         });
     }
     sorted.forEach((u, i) => {
@@ -907,6 +936,7 @@ export class Field {
     const d = 2 * this.radius;
     const clearance = d - d * 1e-4;
     const slides = 6;
+    let brakes = 8;
     // After a few passes, only shorten steps. Otherwise a wall can keep
     // transferring pressure back and forth across the same rank.
     const adjust = (
@@ -922,12 +952,22 @@ export class Field {
       const start = steps[i],
         a = agents[i];
       if (!start.goal) return;
+      const center = column(start.order);
+      const next = steps[j].order?.destination;
+      const file = center && next && center.x === next.x && center.y === next.y;
       if (!braking) {
         const both = !!steps[j].goal;
         // Share a squeeze equally. On a commanded march the unit walking
         // into contact absorbs more of it, so the leader can keep going.
         let share = both ? 0.5 : 1;
-        if (both && start.order?.destination && total > 0)
+        if (file && total > 0) {
+          // A following rank yields to the file ahead of it. Sharing this
+          // impulse equally can pin the front unit against a gate post.
+          const x = center.x - start.x,
+            y = center.y - start.y;
+          const forward = (x * nx + y * ny) / (length2D(x, y) || 1);
+          share = Math.min(1, Math.max(0, 0.5 - 0.5 * forward));
+        } else if (both && start.order?.destination && total > 0)
           share = 0.25 + 0.5 * (Math.max(0, approach) / total);
         const dx = a.x - start.x + excess * share * nx;
         const dy = a.y - start.y + excess * share * ny;
@@ -942,13 +982,26 @@ export class Field {
           a.y = p.y;
           return;
         }
+        if (file) return;
       }
       if (approach <= 0) return;
+      if (file && excess < start.budget) {
+        // Let a file at a post keep its tangential motion. Only cancel
+        // the closing component. Resolve pressure back through the ranks.
+        brakes = 2 * slides;
+        const amount = approach * Math.min(1, excess / total);
+        const p = { x: a.x + nx * amount, y: a.y + ny * amount };
+        if (this.valid(p) && this.visible(start, p)) {
+          a.x = p.x;
+          a.y = p.y;
+          return;
+        }
+      }
       const fraction = Math.max(0, 1 - excess / total);
       a.x = start.x + (a.x - start.x) * fraction;
       a.y = start.y + (a.y - start.y) * fraction;
     };
-    for (let pass = 0; pass < slides + 8; pass++) {
+    for (let pass = 0; pass < slides + brakes; pass++) {
       const braking = pass >= slides;
       if (!braking) {
         // Drop backward impulses on automatic approaches. A stationary
@@ -1050,7 +1103,9 @@ export class Field {
         const b = a.path[0],
           speed = Math.min(
             a.speed,
-            b.pace ?? (contacts ? b.contactPace : undefined) ?? a.speed,
+            (contacts && b.march !== "reserved" ? b.contactPace : undefined) ??
+              b.pace ??
+              a.speed,
           ),
           budget = speed * remaining,
           d = distance(a, b);
@@ -1267,6 +1322,23 @@ export class Field {
           )
             this.recoverContact(a, agents, s.budget);
           else if (s.goal.blockedTicks) delete s.goal.blockedTicks;
+        }
+        // The file behind can push us past several samples of a curve.
+        // Keep walking if we have already crossed the outgoing tangent.
+        // A slot or queued order always ends the search.
+        if (s.goal && s.goal === a.path[0] && column(s.order)) {
+          while (a.path.length > 1) {
+            const [bend, next] = a.path;
+            if (
+              endpoint(bend) ||
+              distance(a, bend) <= this.radius ||
+              (a.x - bend.x) * (next.x - bend.x) +
+                (a.y - bend.y) * (next.y - bend.y) < 0 ||
+              !this.visible(a, next, -grazing)
+            )
+              break;
+            a.path.shift();
+          }
         }
         if (s.goal) this.repairBend(a, agents);
       }
