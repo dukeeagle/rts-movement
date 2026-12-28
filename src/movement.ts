@@ -757,7 +757,7 @@ export class Field {
       obstacles = agents.filter(
         (a) =>
           a !== u &&
-          !a.path.length &&
+          (!a.path.length || (contact === "blocked" && a === blocker)) &&
           distance(start, a) < 3 * d &&
           !coversGoal(a),
       );
@@ -843,10 +843,25 @@ export class Field {
       !a.path.find(endpoint)?.routed
     )
       return;
-    const parked = agents.filter(
-      (b) => !b.path.length && distance(a, b) < d + 1e-6,
-    );
-    if (!parked.length) {
+    // A stalled rider can rest just outside exact contact between two
+    // parked bodies. At opposing bends only the higher ID steps aside.
+    const blockers = agents.filter((b) => {
+      if (distance(a, b) >= d + Math.min(step, d / 100)) return false;
+      if (!b.path.length) return true;
+      const other = b.path[0];
+      return (
+        a.id > b.id &&
+        a.path.length > 1 &&
+        b.path.length > 1 &&
+        distance(a, head) < d &&
+        distance(b, other) < d &&
+        distance(head, other) < d &&
+        (head.x - a.x) * (other.x - b.x) +
+          (head.y - a.y) * (other.y - b.y) <
+          0
+      );
+    });
+    if (!blockers.length) {
       if (head.blockedTicks) delete head.blockedTicks;
       return;
     }
@@ -857,7 +872,7 @@ export class Field {
       return;
     }
     if (head.blockedTicks) delete head.blockedTicks;
-    for (const blocker of parked)
+    for (const blocker of blockers)
       if (this.detour(a, a, blocker, agents, "blocked")) break;
   }
 
