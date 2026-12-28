@@ -14,7 +14,7 @@ export type Agent = Point & {
     contactPace?: number;
     /** End of a generated route, independent of player waypoint semantics. */
     routed?: boolean;
-    /** Consecutive stationary contacts on this sample, for save/replay. */
+    /** Consecutive blocked steps on this sample, for save/replay. */
     blockedTicks?: number;
   })[];
   speed: number;
@@ -23,6 +23,15 @@ export type Agent = Point & {
 // The visibility graph allows corner grazing. A contact projection must
 // also leave the outgoing leg clear for every intermediate tick.
 const grazing = 0.00001;
+type Waypoint = Agent["path"][number];
+type Motion = Point & {
+  goal: Waypoint | undefined;
+  length: number;
+  order?: Waypoint;
+  budget: number;
+};
+type Contact = { i: number; j: number; x: number; y: number; span: number };
+const endpoint = (p: Waypoint) => p.destination || p.routed;
 const distance = (a: Point, b: Point) => length2D(a.x - b.x, a.y - b.y);
 export const inside = (p: Point, r: Rect) =>
   Math.abs(p.x - r.x) < r.w / 2 && Math.abs(p.y - r.y) < r.h / 2;
@@ -382,12 +391,14 @@ export class Field {
     // Diagonally adjacent slots can seal off an inner slot while its owner
     // is still rounding a bend. Let the leading files land first. Keep mixed
     // speeds, explicit synchronization and the soft solver unchanged.
+    // Staggered files overlap by half a column on alternating rows.
     const tight =
       !mixed &&
       !synchronize &&
       cols >= 2 &&
       rows >= 2 &&
-      gap * Math.SQRT2 < 4 * this.radius &&
+      gap * (form === "staggered" ? Math.sqrt(1.25) : Math.SQRT2) <
+        4 * this.radius &&
       plans.some((p) => p.length > 1);
     if ((mixed || synchronize || tight) && sorted.every((u) => u.speed > 0)) {
       const lengths = plans.map((path, i) => {
@@ -415,56 +426,16 @@ export class Field {
             ((1 + (this.radius * 2) / gap) * (front - depth)) / sorted[i].speed,
         );
       }
-      if (tight && delays && rows >= 3 && cols >= 3) {
-        // Four neighbors can seal an interior slot while its owner is
-        // still rounding a bend. Estimate positions at the first turn
-        // using the planned pace, before contact corrections.
-        const waits = delays;
-        const legs = plans.map((path, i) => {
-          if (path.length < 2) return;
-          const a = start(sorted[i]);
-          const time =
-            (distance(a, path[0]) * (duration + waits[i])) / lengths[i];
-          if (!(time > 0)) return;
-          return {
-            a, time, exit: path[path.length - 2],
-            vx: (path[0].x - a.x) / time,
-            vy: (path[0].y - a.y) / time,
-          };
-        });
-        for (let i = 0; i < n; i++) {
-          const leg = legs[i];
-          if (!leg) continue;
-          let neighbors = 0, shared = 0, crowded = false;
-          for (let j = 0; j < n; j++) {
-            if (Math.abs(distance(slots[i], slots[j]) - gap) > 1e-6) continue;
-            neighbors++;
-            const other = legs[j];
-            if (!other || distance(leg.exit, other.exit) >= 2 * this.radius)
-              continue;
-            shared++;
-            // Only a nearby trailing file can overtake the inner unit
-            // and close its approach before the scheduled landing.
-            if (
-              (waits[j] - waits[i]) * sorted[i].speed < gap ||
-              distance(leg.a, other.a) >= 4 * this.radius
-            )
-              continue;
-            const t = Math.min(leg.time, other.time);
-            if (
-              length2D(
-                leg.a.x - other.a.x + (leg.vx - other.vx) * t,
-                leg.a.y - other.a.y + (leg.vy - other.vy) * t,
-              ) < this.radius
-            )
-              crowded = true;
-          }
-          // Join the front rank only when two neighbors share the exit.
-          if (neighbors === 4 && shared >= 2 && crowded) waits[i] = 0;
-        }
-      }
       if (duration > 0)
         plans.forEach((path, i) => {
+          // Four neighbors can seal off an interior slot while its owner
+          // rounds a bend. Let that unit walk at full speed.
+          if (tight && rows >= 3 && cols >= 3 && path.length > 1) {
+            let neighbors = 0;
+            for (const p of slots)
+              if (Math.abs(distance(slots[i], p) - gap) <= 1e-6) neighbors++;
+            if (neighbors === 4) return;
+          }
           const pace = Math.min(
             sorted[i].speed,
             lengths[i] / (duration + (delays?.[i] ?? 0)),
@@ -492,27 +463,32 @@ export class Field {
     reach: number,
     neighbors: readonly Agent[],
   ) {
-    const radius = Math.max(this.radius * 2, reach - this.radius * 0.35);
     const angle = bearing(a.y - target.y, a.x - target.x);
-    const slots = Math.max(6, Math.floor((Math.PI * radius) / this.radius));
-    const side = a.id % 2 ? 1 : -1;
-    for (let i = 0; i < slots; i++) {
-      const theta =
-        angle +
-        (side * (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 2 * Math.PI) / slots;
-      const p = {
-        x: target.x + radius * cosine(theta),
-        y: target.y + radius * sine(theta),
-      };
-      if (!this.valid(p) || !this.visible(p, target)) continue;
-      if (
-        neighbors.some(
-          (b) => b !== a && b !== target && distance(b, p) < this.radius * 2,
+    // When the front rank fills every usual contact slot, also try the
+    // outside edge of reach before ordering a direct approach.
+    const inner = Math.max(2 * this.radius, reach - this.radius * 0.35);
+    for (const radius of [inner, reach - this.radius * 1e-4]) {
+      if (radius < inner) break;
+      const slots = Math.max(6, Math.floor((Math.PI * radius) / this.radius));
+      const side = a.id % 2 ? 1 : -1;
+      for (let i = 0; i < slots; i++) {
+        const theta =
+          angle +
+          (side * (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 2 * Math.PI) / slots;
+        const p = {
+          x: target.x + radius * cosine(theta),
+          y: target.y + radius * sine(theta),
+        };
+        if (!this.valid(p) || !this.visible(p, target)) continue;
+        if (
+          neighbors.some(
+            (b) => b !== a && b !== target && distance(b, p) < this.radius * 2,
+          )
         )
-      )
-        continue;
-      const route = this.route(a, p);
-      if (route.length) return route;
+          continue;
+        const route = this.route(a, p);
+        if (route.length) return route;
+      }
     }
     return this.route(a, { x: target.x, y: target.y });
   }
@@ -520,15 +496,22 @@ export class Field {
   // Skip occupied samples only when the next one is directly reachable.
   private pass(u: Agent, start: Point, other: Agent) {
     const towards = other.path[0];
-    if (towards.destination && distance(towards, other) >= this.radius) return;
-    const goal = u.path.find((p) => p.destination);
-    const incoming = other.path.find((p) => p.destination);
-    if (!goal || !incoming) return;
+    const goal = u.path.find(endpoint);
+    const incoming = other.path.find(endpoint);
+    if (!goal?.destination || !incoming?.destination) return;
     const opposite =
       (goal.x - start.x) * (incoming.x - other.x) +
         (goal.y - start.y) * (incoming.y - other.y) <
       0;
+    if (opposite && this.visible(u, goal, -grazing)) {
+      // Release only the approach to this order. No later waypoint is
+      // eligible, even if it also happens to be visible from this side.
+      u.path.splice(0, u.path.indexOf(goal));
+      return;
+    }
     if (!opposite) {
+      if (towards.destination && distance(towards, other) >= this.radius)
+        return;
       // Two neighbors can crowd the same turn and steer into one another.
       const [corner, next] = u.path;
       if (
@@ -578,25 +561,21 @@ export class Field {
       (a) => !a.path.length && distance(start, a) < remaining + 3 * d,
     );
     if (!direct) return parked;
-    // Two bodies in contact can wedge the mover even when one is
-    // slightly behind it relative to the goal.
-    let blocking = 0,
-      touching = 0;
+    // Count both sides of a wedge, even before a settling teammate
+    // finishes closing the last half-body gap.
+    let nearby = 0;
     for (const p of parked) {
-      const gap = distance(start, p);
-      if (gap < 1.5 * d && distance(goal, p) < remaining) blocking++;
-      if (gap < d + 1e-6) touching++;
-      if (blocking >= 2 || touching >= 2) return parked;
+      if (distance(start, p) < 1.5 * d && ++nearby >= 2) return parked;
     }
     const center = goal.destination;
-    if (!blocking || !center) return null;
+    if (!center) return null;
     for (const a of agents) {
       const slot = a.path[0];
       if (
         slot?.destination &&
         slot.destination.x === center.x &&
         slot.destination.y === center.y &&
-        distance(start, a) < d &&
+        distance(start, a) < d + 1e-6 &&
         distance(a, slot) < d &&
         distance(start, slot) < d &&
         distance(goal, slot) < Math.min(2 * d, remaining) &&
@@ -681,7 +660,7 @@ export class Field {
     const end =
       u.path.length === 1
         ? 0
-        : u.path.findIndex((p) => p.destination || p.routed);
+        : u.path.findIndex(endpoint);
     if (end < 0) return false;
     const goal = u.path[end];
     if (contact !== "parked" && goal.destination) return false;
@@ -794,7 +773,7 @@ export class Field {
     if (!step || (a.path.length === 1 && distance(a, head) <= d)) return;
     if (
       a.path.length > 1 &&
-      !a.path.find((p) => p.routed || p.destination)?.routed
+      !a.path.find(endpoint)?.routed
     )
       return;
     const parked = agents.filter(
@@ -815,8 +794,210 @@ export class Field {
       if (this.detour(a, a, blocker, agents, "blocked")) break;
   }
 
+  // Check the floor between two files. Inside a narrow passage there is
+  // room to pass but no space to fan back out into ranks until the exit.
+  private narrowGate(x: number, y: number, horizontal: boolean) {
+    const diameter = 2 * this.radius;
+    let left = Infinity,
+      right = Infinity;
+    for (const wall of this.nearby(x, y)) {
+      if (
+        horizontal
+          ? Math.abs(wall.x - x) > wall.w / 2
+          : Math.abs(wall.y - y) > wall.h / 2
+      )
+        continue;
+      const side = horizontal ? wall.y - y : wall.x - x;
+      const half = (horizontal ? wall.h : wall.w) / 2;
+      if (side > 0) right = Math.min(right, side - half);
+      else left = Math.min(left, -side - half);
+    }
+    const room = left + right;
+    return room >= diameter && room <= 2 * diameter;
+  }
+
+  // Pick a consistent side before opposing files fill the entire gap.
+  // A full sidestep asks for three radii per diameter of forward motion.
+  // Both components share the same terrain-adjusted speed limit.
+  private makeRoom(a: Agent, step: Motion, steps: Motion[]) {
+    const goal = step.order;
+    if (!step.goal || !goal?.destination || this.obstacles.length < 2) return;
+    const d = 2 * this.radius;
+    const distanceLeft = distance(step, goal);
+    if (distanceLeft < d) return;
+    const nx = (goal.x - step.x) / distanceLeft;
+    const ny = (goal.y - step.y) / distanceLeft;
+    let pressure = 0;
+    for (const p of steps) {
+      const other = p.order;
+      if (
+        !p.goal ||
+        !other?.destination ||
+        (other.destination.x === goal.destination.x &&
+          other.destination.y === goal.destination.y)
+      )
+        continue;
+      const dx = p.x - step.x,
+        dy = p.y - step.y;
+      const ahead = nx * dx + ny * dy;
+      const side = nx * dy - ny * dx;
+      if (ahead < 0 || ahead > 6 * d || side > d || side < -2 * d) continue;
+      if (nx * (other.x - p.x) + ny * (other.y - p.y) >= 0) continue;
+      if (
+        !this.narrowGate(
+          (step.x + p.x) / 2,
+          (step.y + p.y) / 2,
+          Math.abs(nx) > Math.abs(ny),
+        )
+      )
+        continue;
+      pressure = Math.max(pressure, Math.min(1, (d - side) / d));
+      if (pressure === 1) break;
+    }
+    if (!pressure) return;
+    const slide = 1.5 * step.budget * pressure;
+    const dx = a.x - step.x + ny * slide,
+      dy = a.y - step.y - nx * slide;
+    const scale = Math.min(1, step.budget / (length2D(dx, dy) || 1));
+    const p = { x: step.x + dx * scale, y: step.y + dy * scale };
+    if (
+      this.valid(p) &&
+      this.visible(step, p) &&
+      this.visible(p, a.path[0], -grazing)
+    ) {
+      a.x = p.x;
+      a.y = p.y;
+    }
+  }
+
+  // A contact can push the next file into a wall or through another file.
+  // Check the entire tick in the pair's relative frame. Remove the excess
+  // inward travel while preserving tangential motion and resting positions.
+  private settle(agents: Agent[], steps: Motion[], pairs: Contact[]) {
+    const d = 2 * this.radius;
+    const clearance = d - d * 1e-4;
+    const slides = 6;
+    // After a few passes, only shorten steps. Otherwise a wall can keep
+    // transferring pressure back and forth across the same rank.
+    const adjust = (
+      i: number,
+      j: number,
+      nx: number,
+      ny: number,
+      approach: number,
+      total: number,
+      excess: number,
+      braking: boolean,
+    ) => {
+      const start = steps[i],
+        a = agents[i];
+      if (!start.goal) return;
+      if (!braking) {
+        const both = !!steps[j].goal;
+        // Share a squeeze equally. On a commanded march the unit walking
+        // into contact absorbs more of it, so the leader can keep going.
+        let share = both ? 0.5 : 1;
+        if (both && start.order?.destination && total > 0)
+          share = 0.25 + 0.5 * (Math.max(0, approach) / total);
+        const dx = a.x - start.x + excess * share * nx;
+        const dy = a.y - start.y + excess * share * ny;
+        const scale = Math.min(1, start.budget / (length2D(dx, dy) || 1));
+        const p = { x: start.x + dx * scale, y: start.y + dy * scale };
+        if (
+          this.valid(p) &&
+          this.visible(start, p) &&
+          (both || !a.path.length || this.visible(p, a.path[0], -grazing))
+        ) {
+          a.x = p.x;
+          a.y = p.y;
+          return;
+        }
+      }
+      if (approach <= 0) return;
+      const fraction = Math.max(0, 1 - excess / total);
+      a.x = start.x + (a.x - start.x) * fraction;
+      a.y = start.y + (a.y - start.y) * fraction;
+    };
+    for (let pass = 0; pass < slides + 8; pass++) {
+      const braking = pass >= slides;
+      if (!braking) {
+        // Drop backward impulses on automatic approaches. A stationary
+        // front rank can otherwise send a pursuer backwards every other tick.
+        for (let i = 0; i < agents.length; i++) {
+          const a = agents[i],
+            s = steps[i];
+          if (!s.goal || s.order?.destination) continue;
+          if (
+            (a.x - s.x) * (s.goal.x - s.x) + (a.y - s.y) * (s.goal.y - s.y) <
+            -1e-10
+          ) {
+            a.x = s.x;
+            a.y = s.y;
+          }
+        }
+      }
+      let changed = false;
+      for (const { i, j, x, y, span } of pairs) {
+        if (!span) continue;
+        const a = agents[i],
+          b = agents[j];
+        const vx = a.x - b.x - x,
+          vy = a.y - b.y - y;
+        const speed2 = vx * vx + vy * vy;
+        const t = speed2
+          ? Math.min(1, Math.max(0, -(x * vx + y * vy) / speed2))
+          : 0;
+        if (
+          (x + t * vx) ** 2 + (y + t * vy) ** 2 >=
+          clearance * clearance - 1e-10
+        )
+          continue;
+        const nx = x / span,
+          ny = y / span;
+        const first = -((a.x - steps[i].x) * nx + (a.y - steps[i].y) * ny);
+        const second = (b.x - steps[j].x) * nx + (b.y - steps[j].y) * ny;
+        const free = span - clearance;
+        const excess = first + second - (braking ? Math.max(0, free) : free);
+        if (excess < 1e-9) continue;
+        const total = Math.max(0, first) + Math.max(0, second);
+        adjust(i, j, nx, ny, first, total, excess, braking);
+        adjust(j, i, -nx, -ny, second, total, excess, braking);
+        changed = true;
+      }
+      if (!changed) break;
+    }
+  }
+
+  // A push at a wall can leave the next bend hidden. Repair just that
+  // segment and preserve the destination, queue and pace on the safe side.
+  private repairBend(a: Agent, agents: Agent[]) {
+    const head = a.path[0];
+    if (!head || this.visible(a, head)) return;
+    const leg = this.route(a, head);
+    if (leg.length < 2) return;
+    leg.pop();
+    // A direct steering target in a crowd may move again on the next
+    // tick. Only an open endpoint can anchor a persistent body detour.
+    if (
+      a.path.length === 1 &&
+      !head.destination &&
+      !agents.some((b) => b !== a && distance(b, head) < 2.5 * this.radius)
+    )
+      a.path[0] = { ...head, routed: true };
+    a.path.unshift(
+      ...leg.map((p) =>
+        head.pace !== undefined
+          ? { ...p, pace: head.pace }
+          : head.contactPace !== undefined
+            ? { ...p, contactPace: head.contactPace }
+            : p,
+      ),
+    );
+  }
+
   step(agents: Agent[], dt: number, contacts = false) {
-    const before = agents.map((a) => ({
+    const before: Motion[] = agents.map((a) => ({
+      budget: a.speed * dt,
       x: a.x,
       y: a.y,
       goal: a.path[0]?.waitTicks ? undefined : a.path[0],
@@ -880,139 +1061,184 @@ export class Field {
       // Project overlapping moves back onto the contact plane. Resting agents
       // hold their ground. Bound every correction by this tick's travel budget.
       const diameter = 2 * this.radius;
+      // The same set of pairs bounds every contact pass, including slides.
+      const pairs: Contact[] = [];
+      for (let i = 0; i < agents.length; i++) {
+        const start = before[i],
+          a = agents[i];
+        start.budget = limits?.get(a) ?? start.budget;
+        start.order = a.path.find(endpoint);
+        for (let j = 0; j < i; j++) {
+          const other = before[j];
+          if (!start.goal && !other.goal) continue;
+          const reach = diameter + start.budget + other.budget;
+          const x = start.x - other.x,
+            y = start.y - other.y;
+          if (Math.abs(x) > reach || Math.abs(y) > reach) continue;
+          const span = length2D(x, y);
+          if (span <= reach) pairs.push({ i, j, x, y, span });
+        }
+      }
+      for (let i = 0; i < agents.length; i++)
+        if (before[i].order?.destination)
+          this.makeRoom(agents[i], before[i], before);
       for (let pass = 0; pass < 5; pass++) {
         let touched = false;
-        for (let i = 0; i < agents.length; i++)
-          for (let j = 0; j < i; j++) {
-            const a = agents[i],
-              b = agents[j],
-              x = a.x - b.x,
-              y = a.y - b.y;
-            if (x * x + y * y >= diameter * diameter) continue;
-            const d = length2D(x, y),
-              nx = d ? x / d : 1,
-              ny = d ? y / d : 0;
-            const both = before[i].goal && before[j].goal;
-            const push = (diameter - d) * (both ? 0.5 : 1);
-            for (const k of [i, j]) {
-              const start = before[k],
-                u = agents[k];
-              if (!start.goal) continue;
-              const sign = k === i ? 1 : -1;
-              const other = k === i ? b : a;
-              const budget = limits?.get(u) ?? u.speed * dt;
-              let dx = u.x - start.x + sign * push * nx,
-                dy = u.y - start.y + sign * push * ny;
-              // Slide around a stationary blocker instead of running in place.
-              if (pass === 0) {
-                if (
-                  u.path[0] === start.goal &&
-                  (start.goal.destination ||
-                    start.goal.routed ||
-                    !both ||
-                    distance(start.goal, other) < diameter)
-                ) {
-                  if (
-                    this.detour(
-                      u,
-                      start,
-                      other,
-                      agents,
-                      both ? "arriving" : "parked",
-                    )
-                  ) {
-                    start.length = u.path.length;
-                    u.x = start.x;
-                    u.y = start.y;
-                    continue;
-                  }
-                  if (both && !start.goal.destination && other.path[0]) {
-                    this.pass(u, start, other);
-                    start.length = u.path.length;
-                  }
-                }
-                const cross =
-                  sign *
-                  (nx * (start.goal.y - start.y) -
-                    ny * (start.goal.x - start.x));
-                // A sample inside the other body is unreachable. A fixed
-                // sideways kick would oscillate across it every tick.
-                const free = Math.max(
-                  0,
-                  distance(start.goal, other) - diameter,
-                );
-                const slide =
-                  sign *
-                  (Math.abs(cross) < 1e-6 ? 1 : Math.sign(cross)) *
-                  push *
-                  Math.min(0.85, free / this.radius);
-                dx -= ny * slide;
-                dy += nx * slide;
-              }
-              const factor = Math.min(1, budget / (length2D(dx, dy) || 1));
-              const p = { x: start.x + dx * factor, y: start.y + dy * factor };
-              if (
-                !this.valid(p) ||
-                !this.visible(start, p) ||
-                (u.path.length && !this.visible(p, u.path[0], -grazing))
-              ) {
-                // If the wall prevents a correction, a following unit must
-                // brake before overlap grows beyond one tick of travel.
-                // Opposing files still need room to slide past one another.
-                const next = other.path[0];
-                if (
-                  u.path[0] === start.goal &&
-                  distance(u, other) < diameter - budget &&
-                  distance(start, other) > distance(u, other) &&
-                  (!next ||
-                    (distance(start.goal, next) >= diameter &&
-                      (start.goal.x - start.x) * (next.x - other.x) +
-                        (start.goal.y - start.y) * (next.y - other.y) >
-                        0))
-                ) {
-                  u.x = start.x;
-                  u.y = start.y;
-                  touched = true;
-                }
-                continue;
-              }
-              // Slide onto the next visible sample only when the occupied
-              // point is no longer getting closer. Never consume an endpoint.
+        for (const { i, j } of pairs) {
+          const a = agents[i],
+            b = agents[j],
+            x = a.x - b.x,
+            y = a.y - b.y;
+          if (x * x + y * y >= diameter * diameter) continue;
+          const d = length2D(x, y),
+            nx = d ? x / d : 1,
+            ny = d ? y / d : 0;
+          const both = before[i].goal && before[j].goal;
+          const push = (diameter - d) * (both ? 0.5 : 1);
+          for (const k of [i, j]) {
+            const start = before[k],
+              u = agents[k];
+            if (!start.goal) continue;
+            const sign = k === i ? 1 : -1;
+            const other = k === i ? b : a;
+            const budget = limits?.get(u) ?? u.speed * dt;
+            let dx = u.x - start.x + sign * push * nx,
+              dy = u.y - start.y + sign * push * ny;
+            // Slide around a stationary blocker instead of running in place.
+            if (pass === 0) {
               if (
                 u.path[0] === start.goal &&
-                !start.goal.destination &&
-                !start.goal.routed &&
-                u.path.length > 1 &&
-                distance(start, start.goal) < diameter &&
-                distance(start.goal, other) < diameter &&
-                distance(p, start.goal) + 1e-6 >= distance(start, start.goal) &&
-                u.path.some((t) => t.destination || t.routed) &&
-                this.visible(p, u.path[1], -grazing)
+                (start.goal.destination ||
+                  start.goal.routed ||
+                  !both ||
+                  distance(start.goal, other) < diameter)
               ) {
-                u.path.shift();
-                start.length = u.path.length;
+                if (
+                  this.detour(
+                    u,
+                    start,
+                    other,
+                    agents,
+                    both ? "arriving" : "parked",
+                  )
+                ) {
+                  start.length = u.path.length;
+                  u.x = start.x;
+                  u.y = start.y;
+                  continue;
+                }
+                if (both && !start.goal.destination && other.path[0]) {
+                  this.pass(u, start, other);
+                  start.length = u.path.length;
+                }
               }
-              u.x = p.x;
-              u.y = p.y;
-              touched = true;
+              const cross =
+                sign *
+                (nx * (start.goal.y - start.y) - ny * (start.goal.x - start.x));
+              // A sample inside the other body is unreachable. A fixed
+              // sideways kick would oscillate across it every tick.
+              const free = Math.max(0, distance(start.goal, other) - diameter);
+              let slide =
+                sign *
+                (Math.abs(cross) < 1e-6 ? 1 : Math.sign(cross)) *
+                push *
+                Math.min(0.85, free / this.radius);
+              // Opposing files need complementary sidesteps. The normal
+              // between two overlapping disks can change sign every tick.
+              const order = start.order;
+              const incoming = before[k === i ? j : i].order;
+              if (both && order?.destination && incoming?.destination) {
+                const vx = order.x - start.x,
+                  vy = order.y - start.y;
+                if (
+                  vx * (incoming.x - other.x) + vy * (incoming.y - other.y) <
+                  0
+                ) {
+                  const len = length2D(vx, vy);
+                  dx += (vy / len) * budget;
+                  dy -= (vx / len) * budget;
+                  slide = 0;
+                }
+              }
+              dx -= ny * slide;
+              dy += nx * slide;
             }
+            const factor = Math.min(1, budget / (length2D(dx, dy) || 1));
+            const p = { x: start.x + dx * factor, y: start.y + dy * factor };
+            if (
+              !this.valid(p) ||
+              !this.visible(start, p) ||
+              (u.path.length && !this.visible(p, u.path[0], -grazing))
+            ) {
+              // If the wall prevents a correction, a following unit must
+              // brake before overlap grows beyond one tick of travel.
+              // Opposing files still need room to slide past one another.
+              const next = other.path[0];
+              if (
+                u.path[0] === start.goal &&
+                distance(u, other) < diameter - budget &&
+                distance(start, other) > distance(u, other) &&
+                (!next ||
+                  (distance(start.goal, next) >= diameter &&
+                    (start.goal.x - start.x) * (next.x - other.x) +
+                      (start.goal.y - start.y) * (next.y - other.y) >
+                      0))
+              ) {
+                u.x = start.x;
+                u.y = start.y;
+                touched = true;
+              }
+              continue;
+            }
+            // Slide onto the next visible sample only when the occupied
+            // point is no longer getting closer. Never consume an endpoint.
+            if (
+              u.path[0] === start.goal &&
+              !start.goal.destination &&
+              !start.goal.routed &&
+              u.path.length > 1 &&
+              distance(start, start.goal) < diameter &&
+              distance(start.goal, other) < diameter &&
+              distance(p, start.goal) + 1e-6 >= distance(start, start.goal) &&
+              u.path.some(endpoint) &&
+              this.visible(p, u.path[1], -grazing)
+            ) {
+              u.path.shift();
+              start.length = u.path.length;
+            }
+            u.x = p.x;
+            u.y = p.y;
+            touched = true;
           }
+        }
         if (!touched) break;
       }
+      if (pairs.length) this.settle(agents, before, pairs);
       for (let i = 0; i < agents.length; i++) {
         const a = agents[i],
           s = before[i];
         if (
           s.goal &&
           s.length > a.path.length &&
-          distance(a, s.goal) > (limits?.get(a) ?? a.speed * dt) + 0.001
+          (distance(a, s.goal) > s.budget + 0.001 ||
+            (a.path.length &&
+              !this.visible(a, a.path[0]) &&
+              this.visible(a, s.goal, -grazing)))
         )
           a.path.unshift(s.goal);
         else if (s.goal && s.goal === a.path[0] && !s.goal.destination) {
-          if (distance(s, a) < 1e-6)
-            this.recoverContact(a, agents, limits?.get(a) ?? a.speed * dt);
+          const moved = distance(s, a);
+          // The last two body widths allow very little room to turn. A
+          // crowded approach can creep in place without fully stopping.
+          if (
+            moved < 1e-6 ||
+            (moved < s.budget * 0.1 &&
+              distance(a, s.order ?? a.path.at(-1)!) < 2 * diameter)
+          )
+            this.recoverContact(a, agents, s.budget);
           else if (s.goal.blockedTicks) delete s.goal.blockedTicks;
         }
+        if (s.goal) this.repairBend(a, agents);
       }
       return;
     }

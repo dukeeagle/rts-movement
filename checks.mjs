@@ -263,11 +263,13 @@ export function movementChecks(api, check) {
           Math.hypot(u.x - rec.goal.x, u.y - rec.goal.y) < field.radius / 2;
         rec.still = reached ? rec.still + 1 : 0;
         if (rec.still === 10) rec.arrived = t - 9;
-        for (let j = 0; j < i; j++)
-          depth = Math.max(
-            depth,
-            field.radius * 2 - Math.hypot(u.x - squad[j].x, u.y - squad[j].y),
-          );
+        for (let j = 0; j < i; j++) {
+          // Endpoints alone miss units passing through one another.
+          const x = prev[i].x - prev[j].x, y = prev[i].y - prev[j].y;
+          const dx = u.x - squad[j].x - x, dy = u.y - squad[j].y - y;
+          const t = Math.min(1, Math.max(0, -(x * dx + y * dy) / (dx * dx + dy * dy || 1)));
+          depth = Math.max(depth, 2 * field.radius - Math.hypot(x + t * dx, y + t * dy));
+        }
       }
       if (depth > 1e-5) collisions++;
       overlap = Math.max(overlap, depth);
@@ -286,9 +288,10 @@ export function movementChecks(api, check) {
       (maxWait === 1 ? " tick waiting, " : " ticks waiting, ") +
       collisions +
       " ticks overlapping by up to " +
-      overlap.toFixed(3) +
+      overlap.toFixed(5) +
       " tiles";
     assert.equal(missed.length, 0, detail);
+    assert(overlap < 0.001 && maxWait < 30, detail);
     return (
       detail +
       ", arrivals " +
@@ -806,7 +809,7 @@ export function movementChecks(api, check) {
       cross(6, 2, 0.4, 3.5, -0.3, 1.5, "block", -0.7, 0.8);
       cross(5, 1, 0.8, 3.5, 0, 2, "staggered", -0.7);
       checkRankTurns(Field);
-      return layouts + " layouts and 4 collision regressions · every unit finished within a step of its assigned slot";
+      return layouts + " layouts and 8 collision regressions · every unit finished within a step of its assigned slot";
     },
   );
   check(

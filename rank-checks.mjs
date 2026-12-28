@@ -52,6 +52,26 @@ export function checkRankTurns(Field) {
   turn(7, 2.8, 2.4, 5.4, -0.4, 1.4, "block", -0.6, 0.8, true);
   turn(5, 1.2, 1.4, 5, -0.6, 2.8, "staggered", 0, 0.8, false);
   turn(6, 2.6, 0.65, 3.35, 0, 2.7, "line", 0.45, 0.55, true);
+  // The center must reach its slot before either diagonal closes.
+  turn(7, 2, 2, 3.6, -0.3, 1.9, "block", -0.9, 0.7, false);
+  turn(7, 2.61, 0.7, 5.9, 0.4, 1.6, "staggered", 0.9, 0.7, false);
+  // Two incoming files used to get caught on the same generated bend.
+  turn(7, 3.3, 2.3, 3.7, -0.5, 3.2, "line", -0.3, 0.73, false);
+
+  // A route that grazes a corner within the field's walking tolerance
+  // must release the sample once. Reinserting it caused a two-tick loop.
+  const field = new Field(9, 9, [{ x: 0, y: 0, w: 1.5, h: 1.5 }]);
+  const goal = { x: 2, y: 0.899995 };
+  const walker = {
+    id: 1, x: 0, y: 1.099995, speed: 3, heading: 0,
+    path: [{ x: 0.25, y: 1.074995 }, { ...goal, destination: goal }],
+  };
+  for (let t = 0; t < 80 && walker.path.length; t++) {
+    const { x, y } = walker;
+    field.step([walker], 1 / 60, true);
+    assert(field.valid(walker) && field.visible({ x, y }, walker));
+  }
+  assert.deepEqual([walker.x, walker.y, walker.path], [goal.x, goal.y, []]);
 }
 
 // The closest clearance face is inside a wall. A mover must step back past
