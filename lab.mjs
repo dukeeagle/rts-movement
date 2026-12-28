@@ -61,6 +61,15 @@ assert.deepEqual(
   [31, 7],
 );
 assert.deepEqual([...c.selected], [31]);
+actors[2].selectionBounds = { halfWidth: 8, height: 38 };
+const top = { x: 371, y: 244 },
+  bottom = { x: 373, y: 255 };
+const view = c.selectionView(bottom, top, true);
+assert.deepEqual([...view.selected], [31]);
+assert.deepEqual([...view.preview], [7]);
+c.box(bottom, top, true);
+assert.deepEqual([...c.selected], [31, 7]);
+c.select([actors[0]]);
 c.box(shifted, released, true);
 assert.deepEqual([...c.selected], [31, 7]);
 console.log(
@@ -73,7 +82,14 @@ const scout = { x: -6, y: 0, speed: 4, heading: 0, id: 1, path: [] };
 assert(maze.order([scout], { x: 6, y: 0 }, "block"));
 assert(scout.path.length > 3);
 assert(maze.order([scout], { x: 6, y: 6 }, "block", true));
-const queued = structuredClone(scout.path);
+const queued = JSON.parse(JSON.stringify(scout.path));
+assert.deepEqual(
+  queued.flatMap((p) => p.destination ?? []),
+  [
+    { x: 6, y: 0 },
+    { x: 6, y: 6 },
+  ],
+);
 assert.equal(maze.order([scout], { x: 0, y: 0 }, "block"), false);
 assert.deepEqual(scout.path, queued);
 let reached = false;

@@ -28,7 +28,8 @@ export function bindControls(
   let edgePoint: Point | null = null,
     vx = 0,
     vy = 0;
-  const settings = { edge, rate, trackpad: false, windowTop: false };
+  const settings = { edge, rate, trackpad: false, windowTop: false, zoomRange: (): [number,number]=>[Math.min(.32,cam.width/2030,cam.height/1190),2.8] };
+  function zoom(p:Point,delta:number){cam.wheel(p,delta,...settings.zoomRange())}
   function stopEdge() {
     edgePoint = null;
     vx = vy = 0;
@@ -194,12 +195,7 @@ export function bindControls(
         cam.drag(-e.deltaX * factor, -e.deltaY * factor);
         return;
       }
-      cam.wheel(
-        pos(e),
-        e.deltaY * factor * (e.ctrlKey ? 10 : 1),
-        Math.min(0.32, cam.width / 2030, cam.height / 1190),
-        2.8,
-      );
+      zoom(pos(e),e.deltaY * factor * (e.ctrlKey ? 10 : 1));
     },
     { signal },
   );
@@ -267,6 +263,7 @@ export function bindControls(
   return {
     settings,
     reset,
+    zoom,
     get down() {
       return down && !down.pan && down.drag
         ? { ...down, ...cam.screen(down.anchor) }

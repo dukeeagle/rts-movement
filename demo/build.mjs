@@ -8,7 +8,12 @@ const result = await build({
   legalComments: "inline",
 });
 const html =
-  readFileSync("demo/index.html", "utf8") +
+  readFileSync("demo/index.html", "utf8")
+    .replace(
+      "<!--movement-controls-->",
+      readFileSync("ui/controls.html", "utf8"),
+    )
+    .replace("/*movement-css*/", readFileSync("ui/controls.css", "utf8")) +
   "\n<!--\n" +
   readFileSync("demo/THREE-LICENSE.txt", "utf8") +
   "\n-->";

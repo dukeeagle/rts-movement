@@ -3,7 +3,9 @@ export type Rect = { x: number; y: number; w: number; h: number };
 export type Formation = "block" | "line" | "split" | "staggered";
 export type Agent = Point & {
   id: number;
-  path: Point[];
+  // Only order endpoints carry the requested formation center. Navigation
+  // corners don't become waypoints, even after a JSON save and reload.
+  path: (Point & { destination?: Point })[];
   speed: number;
   heading: number;
 };
@@ -221,6 +223,8 @@ export class Field {
       }
     }
     sorted.forEach((u, i) => {
+      const end = plans[i].at(-1)!;
+      Object.assign(end, { destination: { x: at.x, y: at.y } });
       if (queue) u.path.push(...plans[i]);
       else u.path = plans[i];
     });

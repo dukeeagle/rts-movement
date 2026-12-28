@@ -1,0 +1,56 @@
+  <dialog class="panel">
+    <div id="tabs">
+      <h2>Controls</h2>
+      <button id="keyTab" class="on">Keyboard</button
+      ><button id="mouseTab">View</button>
+    </div>
+    <section id="keyboardSettings">
+      <div>
+        <input
+          id="keySearch"
+          type="search"
+          placeholder="Find a command or key"
+          aria-label="Find a command or key"
+        /><select aria-label="Category" id="category">
+          <option>All</option>
+        </select>
+      </div>
+      <div id="bindingHelp">
+        <span id="keyStatus"
+          >Choose a key to change it. Backspace clears it. Esc cancels.</span
+        ><button id="replace" hidden>Reassign</button>
+      </div>
+      <section id="keyList"></section>
+      <div>
+        <small>Changes save on this device.</small
+        ><button id="defaults">Reset keys</button>
+      </div>
+    </section>
+    <section id="mouseSettings" hidden>
+      <label class="setting slider">Arrow &amp; edge speed
+        <input id="panSpeed" type="range" min="25" max="250" step="5" value="100" />
+        <output for="panSpeed" id="panValue"></output>
+      </label>
+      <label class="setting slider">Edge zone
+        <input id="edgeWidth" type="range" min="16" max="128" step="4" value="64" />
+        <output for="edgeWidth" id="edgeValue"></output>
+      </label>
+      <label class="setting"><span>Scroll near the edges</span><input type="checkbox" id="edges" checked /></label>
+      <label class="setting"
+        >Idle animations<input type="checkbox" id="animateIdle" checked
+      /></label>
+      <div>Select / toggle<kbd>Click / Shift click</kbd></div>
+      <div>Select a type in view<kbd>Double click</kbd></div>
+      <div>Box select / add<kbd>Drag / Shift drag</kbd></div>
+      <div>Move / queue<kbd>Right click / Shift</kbd></div>
+      <div>Touch move<kbd>Tap empty ground</kbd></div>
+      <div>Grab the map<kbd>Middle or right drag</kbd></div>
+      <div>Zoom<kbd>Wheel / Pinch</kbd></div>
+      <label class="setting"
+        >Two-finger trackpad pan (pinch to zoom)<input
+          type="checkbox"
+          id="trackpad"
+      /></label>
+    </section>
+    <button id="close">Back to game</button>
+  </dialog>

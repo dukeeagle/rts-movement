@@ -1,11 +1,16 @@
-import { keyEditor } from "./keys.js";
+import { bindMap, drawMap } from "../ui/minimap.js";
+import { drawRoutes } from "../ui/routes.js";
 import {
-  RTSController,
-  Camera,
-  bindControls,
-  Field,
-  inside,
-} from "../src/index.ts";
+  squadLabels,
+  regroup,
+  bindSquad,
+  types,
+  squadButtons,
+  cameraSettings,
+  groupCounts,
+} from "../ui/controls.js";
+import { keyEditor } from "../ui/keys.js";
+import { RTSController, Camera, Field, inside } from "../src/index.ts";
 import { arena, tile, ground } from "./arena.js";
 import { rooms, spawn } from "./rooms.js";
 const $ = (id) => document.getElementById(id),
@@ -31,10 +36,8 @@ const keys = keyEditor(dialog, refreshLabels);
 let pointers = false,
   grid = false,
   paused = false,
-  speed = 1,
-  previousView = null;
-const types = ["block", "line", "staggered", "split"],
-  nav = [...document.querySelectorAll("nav button")];
+  speed = 1;
+const nav = [...document.querySelectorAll("nav button")];
 function note(s) {
   $("hint").textContent = s;
   $("hint").style.opacity = 1;
@@ -57,7 +60,6 @@ function resize() {
   ctx.setTransform(d, 0, 0, d, 0, 0);
   resetView();
 }
-const destinations = new WeakMap();
 function order(o) {
   const ids = new Set(o.ids),
     members = units.filter((a) => ids.has(a.id));
@@ -74,142 +76,47 @@ function order(o) {
     note("Choose open ground");
     return;
   }
-  for (const unit of members) destinations.set(unit.path.at(-1), dest);
   markers.push({ dest, t: performance.now() });
   dirty = true;
 }
 function hit(p) {
-  let id = null,
-    best = Infinity;
-  for (const a of units) {
-    const q = cam.screen(tile(a)),
-      s = cam.zoom;
-    const d = Math.hypot(
-      q.x - p.x,
-      (q.y - (a.type === "swordsman" ? 20 : 26) * s - p.y) * 0.75,
-    );
-    if (d < best && d < Math.max(8, 21 * s)) {
-      id = a.id;
-      best = d;
-    }
-  }
-  return id;
+  return (
+    cam.pick(
+      p,
+      units,
+      (a) => {
+        const q = cam.screen(tile(a));
+        q.y -= (a.type === "swordsman" ? 20 : 26) * cam.zoom;
+        return q;
+      },
+      Math.max(8, 21 * cam.zoom),
+    )?.id ?? null
+  );
 }
 function pickForm(n) {
   form = types[n];
   Array.from($("forms").children).forEach((b, i) =>
     b.classList.toggle("on", i === n),
   );
-  if (ctrl?.selected.size) {
-    const group = units.filter((a) => ctrl.selected.has(a.id));
-    const dst = group.map((a) => a.path.at(-1) ?? a);
-    const center = {
-      x: dst.reduce((s, a) => s + a.x, 0) / dst.length,
-      y: dst.reduce((s, a) => s + a.y, 0) / dst.length,
-    };
-    if (field.valid(center))
-      order({
-        kind: "move",
-        ids: group.map((a) => a.id),
-        at: tile(center),
-        queue: false,
-      });
-  }
+  const target = ctrl && regroup(ctrl, units);
+  if (target && field.valid(target.center))
+    order({
+      kind: "move",
+      ids: target.ids,
+      at: tile(target.center),
+      queue: false,
+    });
   dirty = true;
 }
-types.forEach((t, i) => {
-  const b = document.createElement("button");
-
-  const xy = [
-    [
-      [6, 6],
-      [12, 6],
-      [18, 6],
-      [6, 12],
-      [12, 12],
-      [18, 12],
-      [6, 18],
-      [12, 18],
-      [18, 18],
-    ],
-    [
-      [4, 9],
-      [9, 9],
-      [14, 9],
-      [19, 9],
-      [4, 15],
-      [9, 15],
-      [14, 15],
-      [19, 15],
-    ],
-    [
-      [5, 5],
-      [13, 5],
-      [9, 12],
-      [17, 12],
-      [5, 19],
-      [13, 19],
-    ],
-    [
-      [4, 6],
-      [9, 6],
-      [4, 12],
-      [9, 12],
-      [15, 12],
-      [20, 12],
-      [15, 18],
-      [20, 18],
-    ],
-  ][i];
-  b.innerHTML =
-    '<svg viewBox="0 0 24 24">' +
-    xy
-      .map(
-        ([x, y]) =>
-          '<circle cx="' +
-          x +
-          '" cy="' +
-          y +
-          '" r="1.85" fill="currentColor" stroke="none"/>',
-      )
-      .join("") +
-    "</svg>";
-  b.onclick = () => {
-    pickForm(i);
-    note(b.title.split(" ")[0] + " formation");
-    canvas.focus();
-  };
-  $("forms").append(b);
-});
-for (let i = 1; i <= 5; i++) {
-  const b = document.createElement("button");
-  b.title = "Group " + i + " · Click to save or recall · Ctrl-click to replace";
-  b.onclick = (e) => {
-    const save = e.ctrlKey || !ctrl.groups.get(i)?.length;
-    if (save && !ctrl.selected.size) note("Select units first");
-    else {
-      ctrl.key(String(i), e.timeStamp, {
-        ctrl: save,
-        shift: e.shiftKey && !save,
-      });
-      if (save) note("Group " + i + " saved");
-    }
-    canvas.focus();
-    dirty = true;
-  };
-  $("groups").append(b);
-}
+squadButtons(
+  canvas,
+  () => ctrl,
+  pickForm,
+  note,
+  () => (dirty = true),
+);
 function refreshLabels() {
-  Array.from($("forms").children).forEach((b, i) => {
-    b.title =
-      ["Box", "Line", "Staggered", "Flank"][i] +
-      " (" +
-      keys.label(types[i]) +
-      ")";
-    b.setAttribute("aria-label", b.title);
-  });
-  $("stop").title = "Stop (" + keys.label("stop") + ")";
-  $("help").title = "Controls (" + keys.label("help") + ")";
+  squadLabels(keys);
   $("reset").title = "Restart (" + keys.label("restart") + ")";
   $("instructions").textContent = matchMedia("(pointer:coarse)").matches
     ? [
@@ -223,50 +130,12 @@ function refreshLabels() {
         "). Right-click A to move through the gate."
       : room.tip;
 }
-const cameraStore = "rts-movement.camera.v1";
-const panSpeed = $("panSpeed"),
-  edgeWidth = $("edgeWidth");
-try {
-  const saved = JSON.parse(localStorage.getItem(cameraStore) || "{}");
-  for (const slider of [panSpeed, edgeWidth])
-    if (Number.isFinite(saved[slider.id])) slider.value = saved[slider.id];
-  for (const id of ["edges", "trackpad"])
-    if (typeof saved[id] === "boolean") $(id).checked = saved[id];
-} catch {
-  note("Camera settings unavailable. Using defaults.");
-}
-function cameraOptions() {
-  edgeWidth.disabled = !$("edges").checked;
-  input.settings.edge = edgeWidth.disabled ? 0 : edgeWidth.valueAsNumber;
-  input.settings.trackpad = $("trackpad").checked;
-  input.settings.windowTop = true;
-  $("panValue").value = panSpeed.value + "%";
-  $("edgeValue").value = edgeWidth.disabled ? "Off" : edgeWidth.value + " px";
-}
-for (const control of [panSpeed, edgeWidth, $("edges"), $("trackpad")]) {
-  control.oninput = cameraOptions;
-  control.onchange = () => {
-    try {
-      localStorage.setItem(
-        cameraStore,
-        JSON.stringify({
-          panSpeed: panSpeed.valueAsNumber,
-          edgeWidth: edgeWidth.valueAsNumber,
-          edges: $("edges").checked,
-          trackpad: $("trackpad").checked,
-        }),
-      );
-    } catch {
-      note("Camera changes apply only to this session.");
-    }
-  };
-}
+const { cameraOptions, panSpeed } = cameraSettings(() => input, note);
 function start(n) {
   input?.dispose();
   index = n;
   paused = false;
   speed = 1;
-  previousView = null;
   acc = 0;
   room = rooms[index];
   finished = false;
@@ -287,15 +156,23 @@ function start(n) {
       units.map((a) => ({
         ...tile(a),
         role: "unit",
+        selectionBounds: {
+          halfWidth: 13,
+          height: a.type === "swordsman" ? 38 : 48,
+        },
         idle: !a.path.length,
         id: a.id,
         type: a.type,
       })),
     order,
   );
-  input = bindControls(canvas, ctrl, hit, undefined, undefined, {
-    resolve: keys.resolve,
+  input = bindSquad(canvas, ctrl, hit, {
+    keys,
+    pickForm,
+    note,
     run: command,
+    resetZoom: () => Math.min(cam.width / 2030, cam.height / 1190, 1.45),
+    changed: () => (dirty = true),
   });
   cameraOptions();
   gl.reset(index, room.goals, room.walls, units);
@@ -316,111 +193,40 @@ $("stop").onclick = () => {
   ctrl.key("g", performance.now());
   canvas.focus();
 };
-$("help").onclick = () => {
-  input.reset();
-  dialog.showModal();
-};
-$("close").onclick = () => {
-  dialog.close();
-  canvas.focus();
-};
-dialog.onclose = () => canvas.focus();
 function center(p) {
   const q = tile(p);
   cam.x = q.x;
   cam.y = q.y;
   dirty = true;
 }
-function minimap(e) {
-  const r = $("map").getBoundingClientRect();
-  center({
-    x: ((e.clientX - r.left - 7) / (r.width - 14) - 0.5) * 34,
-    y: ((e.clientY - r.top - 7) / (r.height - 14) - 0.5) * 28,
-  });
-}
-$("map").onpointerdown = (e) => {
-  $("map").setPointerCapture(e.pointerId);
-  canvas.focus();
-  minimap(e);
-};
-$("map").onpointermove = (e) => {
-  if (e.buttons === 1) minimap(e);
-};
-function command(action, e) {
-  dirty = true;
-  const view = { x: cam.x, y: cam.y, zoom: cam.zoom };
-  if (ctrl.groupAction(action, e.timeStamp)) {
-    const n = action.match(/[0-9]+$/)[0];
-    note("Group " + n + " · " + (ctrl.groups.get(+n)?.length || 0) + " units");
-  } else if (types.includes(action)) pickForm(types.indexOf(action));
-  else
-    switch (action) {
-      case "clear":
-        if (input.down) input.reset();
-        else ctrl.select([]);
-        break;
-      case "select":
-        ctrl.army("all");
-        break;
-      case "idle":
-      case "idleAll":
-      case "visible":
-      case "all":
-      case "center":
-      case "ungroup":
-        if (action.startsWith("idle") && !units.some((u) => !u.path.length)) {
-          note("No idle soldiers");
-          break;
-        }
-        ctrl.army(action);
-        if (action === "ungroup") note("Removed selection from control groups");
-        break;
-      case "pointers":
-        pointers = !pointers;
-        break;
-      case "grid":
-        grid = !grid;
-        break;
-      case "stop":
-        $("stop").click();
-        break;
-      case "view":
-        resetView();
-        break;
-      case "restart":
-        start(index);
-        return;
-      case "options":
-      case "help":
-        $("help").click();
-        break;
-      case "pause":
-        paused = !paused;
-        break;
-      case "faster":
-        speed = Math.min(2, speed + 0.25);
-        break;
-      case "slower":
-        speed = Math.max(0.25, speed - 0.25);
-        break;
-      case "previous":
-        if (previousView) Object.assign(cam, previousView);
-        break;
-      case "zoomReset":
-        cam.zoom = Math.min(cam.width / 2030, cam.height / 1190, 1.45);
-        break;
-      case "zoomIn":
-      case "zoomOut":
-        cam.wheel(
-          { x: cam.width / 2, y: cam.height / 2 },
-          action === "zoomIn" ? -190 : 190,
-          Math.min(0.32, cam.width / 2030, cam.height / 1190),
-          2.8,
-        );
-        break;
-    }
-  if (cam.x !== view.x || cam.y !== view.y || cam.zoom !== view.zoom)
-    previousView = view;
+bindMap(map.canvas, canvas, 17, 14, center);
+function command(action) {
+  switch (action) {
+    case "select":
+      ctrl.army("all");
+      break;
+    case "pointers":
+      pointers = !pointers;
+      break;
+    case "grid":
+      grid = !grid;
+      break;
+    case "view":
+      resetView();
+      break;
+    case "restart":
+      start(index);
+      break;
+    case "pause":
+      paused = !paused;
+      break;
+    case "faster":
+      speed = Math.min(2, speed + 0.25);
+      break;
+    case "slower":
+      speed = Math.max(0.25, speed - 0.25);
+      break;
+  }
 }
 window.addEventListener("keydown", () => {
   dirty = true;
@@ -443,129 +249,9 @@ for (const ev of [
   "blur",
 ])
   window.addEventListener(ev, () => (dirty = true));
-function drawMap(selected, preview) {
-  map.setTransform(10, 0, 0, 10, 170, 140);
-  map.fillStyle = "#e5d9c0";
-  map.fillRect(-17, -14, 34, 28);
-  map.fillStyle = "#a0917a";
-  for (const w of room.walls)
-    map.fillRect(w.x - w.w / 2, w.y - w.h / 2, w.w, w.h);
-  map.lineWidth = 0.22;
-  map.strokeStyle = "#264f90";
-  for (const a of room.goals)
-    map.strokeRect(a.x - a.w / 2, a.y - a.h / 2, a.w, a.h);
-  for (const a of units) {
-    map.fillStyle = preview.has(a.id)
-      ? "#bc6700"
-      : selected.has(a.id)
-        ? "#007c61"
-        : "#243b66";
-    map.fillRect(a.x - 0.31, a.y - 0.31, 0.62, 0.62);
-  }
-  map.beginPath();
-  for (const [x, y] of [
-    [0, 0],
-    [1, 0],
-    [1, 1],
-    [0, 1],
-  ]) {
-    let p = ground(cam.world({ x: x * cam.width, y: y * cam.height }));
-    map.lineTo(p.x, p.y);
-  }
-  map.closePath();
-  map.strokeStyle = "#fff";
-  map.lineWidth = 0.44;
-  map.stroke();
-  map.strokeStyle = "#192338";
-  map.lineWidth = 0.15;
-  map.stroke();
-}
 function showText(id, value) {
   const element = $(id);
   if (element.textContent !== value) element.textContent = value;
-}
-// Route each selected order through the central formation member's real
-// remaining path. Endpoint identity survives queue appends and path shifts.
-function drawRoutes() {
-  const groups = new Map();
-  for (const u of units) {
-    if (!ctrl.selected.has(u.id) || !u.path.length) continue;
-    const last = u.path.at(-1),
-      dest = destinations.get(last);
-    if (!dest) continue;
-    const stops = u.path.filter((p) => destinations.has(p));
-    const offset = stops.reduce((total, pt) => {
-      const at = destinations.get(pt);
-      return total + Math.hypot(pt.x - at.x, pt.y - at.y);
-    }, 0);
-    const old = groups.get(dest);
-    if (
-      !old ||
-      stops.length > old.stops.length ||
-      (stops.length === old.stops.length && offset < old.offset)
-    )
-      groups.set(dest, { u, stops, offset });
-  }
-  ctx.save();
-  ctx.lineJoin = ctx.lineCap = "round";
-  for (const { u, stops } of groups.values()) {
-    const path = new Path2D();
-    for (const pt of [u, ...u.path]) {
-      const p = cam.screen(tile(pt));
-      path.lineTo(p.x, p.y);
-    }
-    ctx.strokeStyle = "#fff6dceb";
-    ctx.lineWidth = 5.5;
-    ctx.stroke(path);
-    ctx.strokeStyle = "#173981";
-    ctx.lineWidth = 3;
-    ctx.stroke(path);
-    ctx.setLineDash([2, 13]);
-    ctx.lineDashOffset = -(animationTime * 26) % 15;
-    ctx.strokeStyle = "#ffda7b";
-    ctx.lineWidth = 2;
-    ctx.stroke(path);
-    ctx.setLineDash([]);
-    stops.forEach((stop, i) => {
-      const p = cam.screen(tile(destinations.get(stop)));
-      const slot = cam.screen(tile(stop));
-      ctx.save();
-      if (Math.hypot(slot.x - p.x, slot.y - p.y) > 10) {
-        ctx.beginPath();
-        ctx.moveTo(slot.x, slot.y);
-        ctx.lineTo(p.x, p.y);
-        ctx.strokeStyle = "#183979aa";
-        ctx.setLineDash([2, 4]);
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-      ctx.translate(p.x, p.y);
-      const color = i === 0 ? "#173f9d" : "#834812";
-      ctx.fillStyle = "#fff9e7";
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.ellipse(0, 0, 10, 5, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = color;
-      const flag = new Path2D("M0 0V-43 L34 -43 L28 -33 L34 -23 H0 Z");
-      ctx.strokeStyle = "#fff9e7";
-      ctx.lineWidth = 4;
-      ctx.stroke(flag);
-      ctx.fill(flag);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      ctx.stroke(flag);
-      ctx.fillStyle = "#fff9e7";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.font = "bold 14px Georgia";
-      ctx.fillText(String(i + 1), 14, -32);
-      ctx.restore();
-    });
-  }
-  ctx.restore();
 }
 function draw() {
   ctx.clearRect(0, 0, cam.width, cam.height);
@@ -613,8 +299,11 @@ function draw() {
   const p = input.mouse,
     d = input.down;
   const boxing = d?.drag && p && !d.pan;
-  const selected = boxing && !input.shift ? new Set() : ctrl.selected;
-  const preview = new Set();
+  const { selected, preview } = ctrl.selectionView(
+    boxing ? d : null,
+    p,
+    input.shift,
+  );
   hovered = hoverId();
   canvas.style.cursor = input.grabbing
     ? "grabbing"
@@ -625,15 +314,13 @@ function draw() {
         : "";
   if (hovered !== null && !selected.has(hovered)) preview.add(hovered);
   if (boxing) {
-    for (const u of ctrl.inBox(d, p))
-      if (!selected.has(u.id)) preview.add(u.id);
     ctx.lineWidth = 1.5;
     ctx.strokeStyle = "#8a5312";
     ctx.fillStyle = "#ffc33e1c";
     ctx.fillRect(d.x, d.y, p.x - d.x, p.y - d.y);
     ctx.strokeRect(d.x, d.y, p.x - d.x, p.y - d.y);
   }
-  drawRoutes();
+  drawRoutes(ctx, units, selected, (p) => cam.screen(tile(p)), animationTime);
   ctx.strokeStyle = "#183f9b";
   ctx.lineWidth = 2;
   for (const m of markers) {
@@ -648,17 +335,16 @@ function draw() {
   shownSelection = selected;
   shownPreview = preview;
   renderUnits();
-  drawMap(selected, preview);
+  drawMap(map, cam, ground, selected, preview, {
+    halfWidth: 17,
+    halfHeight: 14,
+    units,
+    walls: room.walls,
+    goals: room.goals,
+  });
   showText("count", String(selected.size + (boxing ? preview.size : 0)));
   showText("countLabel", boxing ? "preview" : "selected");
-  Array.from($("groups").children).forEach((b, i) => {
-    const count = ctrl.groups.get(i + 1)?.length ?? 0;
-    if (b.dataset.count !== String(count)) {
-      b.dataset.count = count;
-      b.innerHTML = i + 1 + "<small>" + (count || "–") + "</small>";
-      b.classList.toggle("saved", !!count);
-    }
-  });
+  groupCounts(ctrl);
   const score = units.filter((a) =>
     room.goals.some((z) => (!z.type || a.type === z.type) && inside(a, z)),
   ).length;

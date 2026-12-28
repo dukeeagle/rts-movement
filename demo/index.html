@@ -332,68 +332,6 @@
     [hidden] {
       display: none !important;
     }
-    dialog {
-      padding: 24px 26px;
-      width: min(480px, 95vw);
-      max-height: 90dvh;
-      overflow: auto;
-      color: inherit;
-    }
-    dialog::backdrop {
-      background: #2f241780;
-    }
-    dialog h2 {
-      margin: 0 0 8px;
-      font-size: 25px;
-      line-height: 1.2;
-    }
-    dialog div,
-    .setting {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-      padding: 6px 0;
-      border-bottom: 1px solid var(--line);
-    }
-    .setting {
-      cursor: pointer;
-      min-height: 36px;
-    }
-    .setting input {
-      width: 18px;
-      height: 18px;
-      margin: 0 3px;
-      accent-color: var(--blue);
-      cursor: pointer;
-      flex: none;
-    }
-    .setting.slider {
-      display: grid;
-      grid-template-columns: 1fr minmax(64px, 38%) 58px;
-      gap: 6px;
-    }
-    .slider input {
-      width: 100%;
-      margin: 0;
-    }
-    .slider output {
-      text-align: right;
-      font-variant-numeric: tabular-nums;
-    }
-    kbd {
-      background: var(--wash);
-      border: 1px solid var(--line);
-      padding: 2px 7px;
-      border-radius: 3px;
-      font: 13px var(--serif);
-      font-variant-numeric: lining-nums;
-      text-align: right;
-    }
-    #close {
-      margin-top: 18px;
-      width: 100%;
-    }
     @media (max-width: 950px) {
       nav b,
       .cluster span {
@@ -519,70 +457,6 @@
     [hidden] {
       display: none !important;
     }
-    dialog {
-      width: min(640px, 96vw);
-      padding: 18px;
-    }
-    #tabs h2 {
-      margin: 0 auto 0 0;
-    }
-    dialog button,
-    dialog select,
-    dialog input[type="search"] {
-      border: 1px solid var(--line);
-      background: var(--paper);
-      color: var(--ink);
-      border-radius: 4px;
-      font: 16px var(--serif);
-      padding: 5px 10px;
-    }
-    dialog button.on,
-    dialog #close {
-      color: white;
-      background: var(--blue);
-    }
-    #keySearch {
-      width: 100%;
-      min-width: 0;
-    }
-    #bindingHelp {
-      height: 52px;
-      color: var(--muted);
-      font-size: 14px;
-    }
-    #keyList {
-      height: clamp(140px, calc(85dvh - 292px), 440px);
-      overflow: auto;
-      scrollbar-gutter: stable;
-    }
-    #keyList h3 {
-      position: sticky;
-      top: 0;
-      background: var(--wash);
-      padding: 5px 8px;
-      margin: 0;
-      color: var(--muted);
-      font-size: 15px;
-    }
-    #keyList div {
-      display: grid;
-      grid-template-columns: 1.2fr 1fr 1fr;
-      gap: 5px;
-      padding: 4px 2px;
-    }
-    #keyList button {
-      font: 14px var(--serif);
-      min-height: 32px;
-      height: auto;
-      padding: 4px;
-      overflow-wrap: anywhere;
-    }
-    #close {
-      margin-top: 10px;
-    }
-    #replace {
-      color: var(--blue);
-    }
     #activity {
       position: absolute;
       top: 16px;
@@ -610,6 +484,7 @@
         display: none;
       }
     }
+    /*movement-css*/
   </style>
 </head>
 <body>
@@ -696,62 +571,7 @@
     <div class="panel" id="activity" hidden></div>
     <div id="hint" role="status"></div>
   </div>
-  <dialog class="panel">
-    <div id="tabs">
-      <h2>Controls</h2>
-      <button id="keyTab" class="on">Keyboard</button
-      ><button id="mouseTab">View</button>
-    </div>
-    <section id="keyboardSettings">
-      <div>
-        <input
-          id="keySearch"
-          type="search"
-          placeholder="Find a command or key"
-          aria-label="Find a command or key"
-        /><select aria-label="Category" id="category">
-          <option>All</option>
-        </select>
-      </div>
-      <div id="bindingHelp">
-        <span id="keyStatus"
-          >Choose a key to change it. Backspace clears it. Esc cancels.</span
-        ><button id="replace" hidden>Reassign</button>
-      </div>
-      <section id="keyList"></section>
-      <div>
-        <small>DE defaults · Training shortcuts are extra</small
-        ><button id="defaults">Reset keys</button>
-      </div>
-    </section>
-    <section id="mouseSettings" hidden>
-      <label class="setting slider">Arrow &amp; edge speed
-        <input id="panSpeed" type="range" min="25" max="250" step="5" value="100" />
-        <output for="panSpeed" id="panValue"></output>
-      </label>
-      <label class="setting slider">Edge zone
-        <input id="edgeWidth" type="range" min="16" max="128" step="4" value="64" />
-        <output for="edgeWidth" id="edgeValue"></output>
-      </label>
-      <label class="setting"><span>Scroll near the edges</span><input type="checkbox" id="edges" checked /></label>
-      <label class="setting"
-        >Idle animations<input type="checkbox" id="animateIdle" checked
-      /></label>
-      <div>Select / toggle<kbd>Click / Shift click</kbd></div>
-      <div>Select a type in view<kbd>Double click</kbd></div>
-      <div>Box select / add<kbd>Drag / Shift drag</kbd></div>
-      <div>Move / queue<kbd>Right click / Shift</kbd></div>
-      <div>Touch move<kbd>Tap empty ground</kbd></div>
-      <div>Grab the map<kbd>Middle or right drag</kbd></div>
-      <div>Zoom<kbd>Wheel / Pinch</kbd></div>
-      <label class="setting"
-        >Two-finger trackpad pan (pinch to zoom)<input
-          type="checkbox"
-          id="trackpad"
-      /></label>
-    </section>
-    <button id="close">Back to training</button>
-  </dialog>
+  <!--movement-controls-->
   <script>
     /*game*/
   </script>

@@ -38,6 +38,8 @@ The TypeScript package has no runtime dependencies. The demo bundles Three.js, w
 - `RTSController` consumes the owned roster and emits orders. Provide stable numeric IDs and a type string for same-type selection. Keep the owned roster in a stable order.
 - `bindControls` adapts pointer, wheel and key events. Supply a screen-space picker, call tick with seconds, then dispose when unmounting.
 - `Field` is an optional movement model. It assigns slots, plans routes via visible obstacle corners, and applies soft separation. Call step at 60 Hz. Its axes can be rotated independently from the camera. See demo/arena.js for the inverse pair tile and ground.
+- Give each selectable unit a `selectionBounds` with `halfWidth` and `height` in CSS pixels at zoom 1. Draw the sets returned by `selectionView` while dragging. It uses the same bounds as release.
+- For the demo controls, use [bindSquad](../ui/controls.js) with the [key editor](../ui/keys.js). The host supplies scenario actions and translates orders into simulation commands. Both the [minimap](../ui/minimap.js) and [route overlay](../ui/routes.js) accept the host’s camera projection. Keep the `destination` on path endpoints when saving a game so the overlay can distinguish orders from turns.
 - `demo/play.js` owns the room, order handling, picker and frame loop. `demo/rooms.js` defines the obstacles, spawns and objectives.
 
 Run `bun install`, `bun run build` and `bun run check`. The build emits ESM and declarations in dist, and refreshes Play.html. The checks exercise the three room solutions, movement boundaries, reverse selection and queued orders.

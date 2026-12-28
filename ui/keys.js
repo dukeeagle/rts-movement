@@ -1,6 +1,6 @@
 import { definitiveBindings, chord, keyLabel } from "../src/index.ts";
 const $ = (id) => document.getElementById(id);
-const items = [
+const training = [
   ...definitiveBindings,
   ...[
     ["clear", "Clear or cancel", "Escape"],
@@ -10,8 +10,12 @@ const items = [
     ["select", "Select army shortcut", "KeyA"],
   ].map(([id, label, code]) => ({ id, label, code, section: "Training" })),
 ];
-const store = "rts-movement.keys.v1";
-export function keyEditor(dialog, update) {
+export function keyEditor(
+  dialog,
+  update,
+  items = training,
+  store = "rts-movement.keys.v1",
+) {
   const status = $("keyStatus"),
     list = $("keyList"),
     filter = $("keySearch"),

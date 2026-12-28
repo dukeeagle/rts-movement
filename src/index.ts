@@ -21,6 +21,27 @@ export class Camera {
       diff = (p.y - this.height / 2) / (24 * this.zoom) + h;
     return { x: this.x + (sum - diff) / 2, y: this.y + (sum + diff) / 2 };
   }
+  // Use one projected silhouette for hover and click. Prefer the nearest
+  // center when several units overlap in screen space.
+  pick<T>(
+    at: Point,
+    units: readonly T[],
+    project: (unit: T) => Point,
+    radius: number,
+    aspect = 0.75,
+  ) {
+    let result: T | null = null,
+      best = radius;
+    for (const unit of units) {
+      const p = project(unit),
+        d = Math.hypot(p.x - at.x, (p.y - at.y) * aspect);
+      if (d < best) {
+        best = d;
+        result = unit;
+      }
+    }
+    return result;
+  }
   drag(dx: number, dy: number) {
     const c = this.world({ x: this.width / 2 - dx, y: this.height / 2 - dy });
     this.x = c.x;
@@ -66,7 +87,9 @@ export const presets = {
 };
 export type Entity = Point & {
   id: number;
-  role: "worker" | "base" | "unit" | "building";
+  role: "worker" | "base" | "unit" | "building" | "herd";
+  // Visible body, measured from the feet in screen pixels at zoom 1.
+  selectionBounds?: { halfWidth: number; height: number };
   idle?: boolean;
   type?: string;
 };
@@ -104,11 +127,32 @@ export class RTSController {
     this.camera.y = units.reduce((s, e) => s + e.y, 0) / units.length;
   }
   inBox(a: Point, b: Point) {
-    return this.owned().filter((e) => {
-      if (e.role !== "worker" && e.role !== "unit") return false;
+    const left = Math.min(a.x, b.x),
+      right = Math.max(a.x, b.x);
+    const top = Math.min(a.y, b.y),
+      bottom = Math.max(a.y, b.y);
+    const units: Entity[] = [],
+      herd: Entity[] = [];
+    for (const e of this.owned()) {
+      if (e.role !== "worker" && e.role !== "unit" && e.role !== "herd")
+        continue;
       const p = this.camera.screen(e);
-      return (a.x - p.x) * (b.x - p.x) <= 0 && (a.y - p.y) * (b.y - p.y) <= 0;
-    });
+      const w = (e.selectionBounds?.halfWidth ?? 0) * this.camera.zoom;
+      const h = (e.selectionBounds?.height ?? 0) * this.camera.zoom;
+      if (p.x + w < left || p.x - w > right || p.y < top || p.y - h > bottom)
+        continue;
+      (e.role === "herd" ? herd : units).push(e);
+    }
+    return units.length ? units : herd;
+  }
+  selectionView(anchor: Point | null, pointer: Point | null, additive = false) {
+    const boxing = !!(anchor && pointer);
+    const selected = boxing && !additive ? new Set<number>() : this.selected;
+    const preview = new Set<number>();
+    if (anchor && pointer)
+      for (const unit of this.inBox(anchor, pointer))
+        if (!selected.has(unit.id)) preview.add(unit.id);
+    return { selected, preview };
   }
   box(a: Point, b: Point, add = false) {
     this.select(this.inBox(a, b), add);
