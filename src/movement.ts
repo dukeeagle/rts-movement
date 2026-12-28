@@ -570,8 +570,7 @@ export class Field {
           ? { x: outside(p.x, x, d), y: via.y }
           : { x: via.x, y: outside(p.y, y, d) };
     }
-    if (!this.visible(start, via)) return null;
-    if (field.valid(via)) return via;
+    if (field.valid(via) && this.visible(start, via)) return via;
     // One face may land inside another box. Try nearby exposed faces
     // and their intersections, keeping the shortest clear exit.
     const xs = [start.x],
@@ -601,35 +600,66 @@ export class Field {
     return best;
   }
 
-  // An occupied navigation corner can make a unit oscillate indefinitely.
-  // Replan just this leg of a move order when terrain cuts off both flanks
-  // or parked neighbors close the approach to an assigned slot.
+  // Replan one leg. A direct steering path may be just an unmarked point.
+  // Never infer which points are disposable on a longer, unmarked path.
   private detour(u: Agent, start: Point, blocker: Agent, agents: Agent[]) {
-    const end = u.path.findIndex((p) => p.destination || p.routed);
+    const end =
+      u.path.length === 1
+        ? 0
+        : u.path.findIndex((p) => p.destination || p.routed);
     if (end < 0) return false;
     const goal = u.path[end];
     const d = this.radius * 2;
-    if (
-      Math.max(Math.abs(goal.x - blocker.x), Math.abs(goal.y - blocker.y)) < d
-    )
-      return false;
-    let obstacles: Point[] = [blocker];
+    const coversGoal = (p: Point) =>
+      Math.max(Math.abs(goal.x - p.x), Math.abs(goal.y - p.y)) < d;
+    if (coversGoal(blocker)) return false;
+
     const remaining = distance(start, goal);
-    const near = remaining > d && remaining < 6 * d;
-    if (end === 0 && !near) return false;
-    // A neighbor can park on a previously clear bend during the approach.
-    if (near && (end === 0 || distance(start, u.path[0]) < 2 * d)) {
-      const cluster = this.slotBlockers(start, goal, agents, end === 0);
-      if (!cluster) return false;
-      obstacles = cluster;
+    const next = u.path[0];
+    const local = remaining < 6 * d;
+    // A direct, close pursuit can change target each tick. Let the local
+    // contact solver handle it instead of planning around the whole crowd.
+    if (local && !goal.destination && !goal.routed) return false;
+    let obstacles: Point[];
+    if (!local) {
+      // A long approach can meet a parked rank well before the next turn.
+      // Only route around bodies ahead and crossing this segment's heading.
+      const vx = next.x - start.x,
+        vy = next.y - start.y;
+      const wx = blocker.x - start.x,
+        wy = blocker.y - start.y;
+      if (
+        vx * wx + vy * wy <= 0 ||
+        Math.abs(vx * wy - vy * wx) > d * length2D(vx, vy)
+      )
+        return false;
+      obstacles = agents.filter(
+        (a) =>
+          a !== u &&
+          !a.path.length &&
+          distance(start, a) < 3 * d &&
+          !coversGoal(a),
+      );
+      if (!obstacles.length) return false;
     } else {
-      const x = start.x - blocker.x,
-        y = start.y - blocker.y;
-      const dist = length2D(x, y);
-      if (!dist) return false;
-      for (const side of [-d / dist, d / dist]) {
-        const flank = { x: blocker.x - y * side, y: blocker.y + x * side };
-        if (this.valid(flank) && this.visible(start, flank)) return false;
+      // A forming rank only needs a detour at an occupied bend or on
+      // approach to its own slot. Leave clear intermediate samples alone.
+      if (end > 0 && distance(next, blocker) >= d) return false;
+      if (end === 0 && remaining <= d) return false;
+      if (remaining > d && (end === 0 || distance(start, next) < 2 * d)) {
+        const cluster = this.slotBlockers(start, goal, agents, end === 0);
+        if (!cluster) return false;
+        obstacles = cluster;
+      } else {
+        const x = start.x - blocker.x,
+          y = start.y - blocker.y;
+        const dist = length2D(x, y);
+        if (!dist) return false;
+        for (const side of [-d / dist, d / dist]) {
+          const flank = { x: blocker.x - y * side, y: blocker.y + x * side };
+          if (this.valid(flank) && this.visible(start, flank)) return false;
+        }
+        obstacles = [blocker];
       }
     }
     // Existing obstacles already include walking clearance.
@@ -648,6 +678,12 @@ export class Field {
     if (!leg.length) return false;
     if (via !== start) leg.unshift(via);
     leg.pop(); // Keep the exact endpoint and all queued orders.
+    // Replacing a route with the same first step would cancel this tick's
+    // progress again on every contact.
+    if (leg.length && end > 0 && distance(leg[0], next) < 1e-6) return false;
+    if (!leg.length && end === 0 && !goal.destination) return false;
+    if (!goal.destination && !goal.routed)
+      u.path[end] = { ...goal, routed: true };
     u.path.splice(
       0,
       end,
@@ -755,6 +791,7 @@ export class Field {
                   u.path[0] === start.goal &&
                   (start.goal.destination ||
                     start.goal.routed ||
+                    !both ||
                     distance(start.goal, other) < diameter)
                 ) {
                   if (both && !start.goal.destination && other.path[0]) {

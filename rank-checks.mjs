@@ -53,3 +53,40 @@ export function checkRankTurns(Field) {
   turn(5, 1.2, 1.4, 5, -0.6, 2.8, "staggered", 0, 0.8, false);
   turn(6, 2.6, 0.65, 3.35, 0, 2.7, "line", 0.45, 0.55, true);
 }
+
+// The closest clearance face is inside a wall. A mover must step back past
+// the first sentry before it can walk around the second one.
+export function checkParkedRoute(Field) {
+  const walls = [{ x: 0, y: 0, w: 1.25, h: 1 }];
+  for (const queued of [false, true]) {
+    let field = new Field(9, 9, walls);
+    const unit = (id, x, y) => ({ id, x, y, speed: 2, heading: 0, path: [] });
+    let mover = unit(1, -0.5, 0.76);
+    const left = unit(2, -0.2, 1.16);
+    const right = unit(3, 0.3, 1);
+    const first = { x: 5, y: 0.76 };
+    const last = queued ? { x: 6, y: -1 } : first;
+    if (queued) {
+      assert(field.order([mover], first, "line"));
+      assert(field.order([mover], last, "line", true));
+    } else mover.path = field.route(mover, first);
+    let visited = false;
+    for (let tick = 0; tick < 480 && mover.path.length; tick++) {
+      if (tick === 15) {
+        mover = JSON.parse(JSON.stringify(mover));
+        field = new Field(9, 9, walls);
+      }
+      const { x, y } = mover;
+      field.step([mover, left, right], 1 / 60, true);
+      assert(field.valid(mover) && field.visible({ x, y }, mover));
+      assert(Math.hypot(mover.x - x, mover.y - y) <= mover.speed / 60 + 1e-8);
+      for (const sentry of [left, right])
+        assert(Math.hypot(mover.x - sentry.x, mover.y - sentry.y) >= 0.5 - 1e-8);
+      if (Math.hypot(mover.x - first.x, mover.y - first.y) <= mover.speed / 60)
+        visited = true;
+    }
+    assert(visited);
+    assert.deepEqual([mover.x, mover.y, mover.path], [last.x, last.y, []]);
+    assert.deepEqual([left.x, left.y, right.x, right.y], [-0.2, 1.16, 0.3, 1]);
+  }
+}

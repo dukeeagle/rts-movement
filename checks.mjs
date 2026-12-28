@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { rooms, spawn } from "./demo/rooms.js";
-import { checkRankTurns } from "./rank-checks.mjs";
+import { checkParkedRoute, checkRankTurns } from "./rank-checks.mjs";
 import { marchChecks } from "./march-checks.mjs";
 
 // CI runs the built package. The dashboard runs these same assertions directly
@@ -784,6 +784,7 @@ export function movementChecks(api, check) {
         { x: 0, y: 0, w: 1.66, h: 1.36 },
         { x: -1.7, y: -1.37, w: 0.54, h: 0.54 },
       ]);
+      checkParkedRoute(Field);
       for (const generated of [false, true]) {
         const mover = {
           id: 1, x: -1.145, y: -0.688, heading: 0, speed: 3, path: [],
