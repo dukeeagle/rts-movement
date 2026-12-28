@@ -57,6 +57,7 @@ export function checkRankTurns(Field) {
 // The closest clearance face is inside a wall. A mover must step back past
 // the first sentry before it can walk around the second one.
 export function checkParkedRoute(Field) {
+  checkContactRecovery(Field);
   const walls = [{ x: 0, y: 0, w: 1.25, h: 1 }];
   for (const queued of [false, true]) {
     let field = new Field(9, 9, walls);
@@ -88,5 +89,78 @@ export function checkParkedRoute(Field) {
     assert(visited);
     assert.deepEqual([mover.x, mover.y, mover.path], [last.x, last.y, []]);
     assert.deepEqual([left.x, left.y, right.x, right.y], [-0.2, 1.16, 0.3, 1]);
+  }
+}
+
+// Contacts reduced from long-running village traffic. Use actual steering,
+// including a save while the very first bend is still blocked.
+function checkContactRecovery(Field) {
+  const hall = { x: 0, y: 0, w: 1.66, h: 1.36 };
+  const unit = (id, x, y, speed = 3) => ({ id, x, y, speed, path: [], heading: 0 });
+  const gap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  function run(field, units, ticks) {
+    for (let i = 0; i < ticks; ++i) {
+      const before = units.map(({ x, y }) => ({ x, y }));
+      field.step(units, 1 / 60, true);
+      for (const [k, a] of units.entries()) {
+        assert(field.valid(a) && field.visible(before[k], a));
+        assert(gap(before[k], a) <= a.speed / 60 + 1e-8);
+        // A wall can absorb at most one tick of the separation correction.
+        for (let j = 0; j < k; j++)
+          assert(gap(a, units[j]) >= 2 * field.radius - Math.max(a.speed, units[j].speed) / 60 - 1e-8);
+      }
+    }
+  }
+
+  // Passing an occupied bend cannot discard an occupied endpoint.
+  const wall = [{ x: 0, y: 0, w: 1.25, h: 1 }];
+  const field = new Field(9, 9, wall);
+  const mover = unit(1, 0.88, 0.16, 1.25), guard = unit(2, 0.9, 0.67, 1.25);
+  const goal = { x: -1.22, y: 2.1 }, occupant = unit(3, goal.x, goal.y, 1.25);
+  const group = [mover, guard, occupant];
+  mover.path = field.route(mover, goal);
+  run(field, group, 16);
+  const saved = JSON.parse(JSON.stringify(group));
+  run(field, group, 20);
+  run(new Field(9, 9, wall), saved, 20);
+  assert.deepEqual(group, saved);
+  run(field, group, 220);
+  assert(gap(mover, goal) >= 0.5 - 1e-8 && gap(mover, goal) <= 0.501 && mover.path.length === 1);
+  assert.deepEqual([guard.x, guard.y, occupant.x, occupant.y], [0.9, 0.67, goal.x, goal.y]);
+  run(field, [mover, guard], 30);
+  assert.deepEqual([mover.x, mover.y, mover.path], [goal.x, goal.y, []]);
+
+  // A through route crosses the last step of an approaching neighbor.
+  const yard = new Field(9, 9, [hall]);
+  const arriving = unit(1, 0.81, 1.21), passing = unit(2, 1.17, 0.85);
+  const seat = { x: 0.91, y: 1.11, routed: true }, turn = { x: 1.07, y: 0.95 };
+  const onward = { x: -2, y: 0 };
+  arriving.path = [seat];
+  passing.path = [turn, ...yard.route(turn, onward)];
+  run(yard, [arriving, passing], 150);
+  assert(gap(arriving, seat) < 1e-8 && gap(passing, onward) < 1e-8);
+  assert(!arriving.path.length && !passing.path.length);
+
+  // Two direct approaches pinned against the same resting unit.
+  const a = unit(1, -1.58, -1.2), b = unit(2, -1.08, -1.3), c = unit(3, -1.148, -0.788);
+  const first = { x: -0.598, y: -1.11 }, second = { x: -1.11, y: -0.211 };
+  a.path = yard.route(a, first);
+  b.path = yard.route(b, second);
+  run(yard, [a, b, c], 120);
+  assert.deepEqual([a.x, a.y, a.path], [first.x, first.y, []]);
+  assert.deepEqual([b.x, b.y, b.path], [second.x, second.y, []]);
+  assert.deepEqual([c.x, c.y], [-1.148, -0.788]);
+
+  // The ordinary corner margin is wider than this alley's spare clearance.
+  // Reducing the gap below one body width really does close the exit.
+  for (const width of [0.5002, 0.49]) {
+    const alley = new Field(9, 9, [hall, { x: 2.5, y: 0.6, w: 1.25, h: 1 }]);
+    const walker = unit(1, 1.081, 0.36), left = unit(2, 1.136, -0.155);
+    const right = unit(3, 1.625 - width, 1.002), exit = { x: 0.69, y: -3.37 };
+    walker.path = alley.route(walker, exit);
+    run(alley, [walker, left, right], 240);
+    if (width > 0.5) assert(!walker.path.length && gap(walker, exit) < 1e-8);
+    else assert(walker.path.length && walker.y > left.y && walker.y < right.y);
+    assert.deepEqual([left.x, left.y, right.x, right.y], [1.136, -0.155, 1.625 - width, 1.002]);
   }
 }

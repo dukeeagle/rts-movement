@@ -14,6 +14,8 @@ export type Agent = Point & {
     contactPace?: number;
     /** End of a generated route, independent of player waypoint semantics. */
     routed?: boolean;
+    /** Consecutive stationary contacts on this sample, for save/replay. */
+    blockedTicks?: number;
   })[];
   speed: number;
   heading: number;
@@ -602,27 +604,52 @@ export class Field {
 
   // Replan one leg. A direct steering path may be just an unmarked point.
   // Never infer which points are disposable on a longer, unmarked path.
-  private detour(u: Agent, start: Point, blocker: Agent, agents: Agent[]) {
+  private detour(
+    u: Agent,
+    start: Point,
+    blocker: Agent,
+    agents: Agent[],
+    contact: "parked" | "arriving" | "blocked",
+  ) {
+    const next = u.path[0];
+    // Two approaching neighbors can balance on the same bend. If one has
+    // almost finished, route the other around its landing spot.
+    const seat = contact === "arriving" ? blocker.path[0] : undefined;
+    if (
+      contact === "arriving" &&
+      (!seat?.routed ||
+        blocker.path.length !== 1 ||
+        u.path.length < 2 ||
+        next.routed ||
+        next.destination ||
+        distance(blocker, seat) >= this.radius ||
+        distance(start, next) >= this.radius ||
+        distance(next, seat) >= 2 * this.radius ||
+        (next.x - start.x) * (seat.x - blocker.x) +
+          (next.y - start.y) * (seat.y - blocker.y) >=
+          0)
+    )
+      return false;
     const end =
       u.path.length === 1
         ? 0
         : u.path.findIndex((p) => p.destination || p.routed);
     if (end < 0) return false;
     const goal = u.path[end];
+    if (contact !== "parked" && goal.destination) return false;
     const d = this.radius * 2;
     const coversGoal = (p: Point) =>
       Math.max(Math.abs(goal.x - p.x), Math.abs(goal.y - p.y)) < d;
     if (coversGoal(blocker)) return false;
 
     const remaining = distance(start, goal);
-    const next = u.path[0];
-    const local = remaining < 6 * d;
+    const local = contact !== "blocked" && remaining < 6 * d;
     // A direct, close pursuit can change target each tick. Let the local
     // contact solver handle it instead of planning around the whole crowd.
     if (local && !goal.destination && !goal.routed) return false;
     let obstacles: Point[];
     if (!local) {
-      // A long approach can meet a parked rank well before the next turn.
+      // On long approaches and blocked turns, ignore distant occupants.
       // Only route around bodies ahead and crossing this segment's heading.
       const vx = next.x - start.x,
         vy = next.y - start.y;
@@ -640,6 +667,7 @@ export class Field {
           distance(start, a) < 3 * d &&
           !coversGoal(a),
       );
+      if (seat && !coversGoal(seat)) obstacles.push(seat);
       if (!obstacles.length) return false;
     } else {
       // A forming rank only needs a detour at an occupied bend or on
@@ -674,7 +702,20 @@ export class Field {
     );
     const via = this.leaveContact(start, obstacles, field);
     if (!via) return false;
-    const leg = field.route(via, goal);
+    let leg = field.route(via, goal);
+    // A parked unit can leave a valid passage narrower than the usual
+    // corner margin. Try the exact clearance faces on a blocked retry.
+    if (!leg.length && contact === "blocked") {
+      for (const p of obstacles)
+        for (const i of [-1, 1])
+          for (const j of [-1, 1]) {
+            const q = { x: outside(p.x, i, d), y: outside(p.y, j, d) };
+            if (field.valid(q)) field.corners.push(q);
+          }
+      // Cached visibility rows were sized for the original corner count.
+      field.edges = [];
+      leg = field.route(via, goal);
+    }
     if (!leg.length) return false;
     if (via !== start) leg.unshift(via);
     leg.pop(); // Keep the exact endpoint and all queued orders.
@@ -697,6 +738,35 @@ export class Field {
     );
     return true;
   }
+  // A moving pursuit target can change every tick. Wait for a full body
+  // length of denied travel before planning a detour on an automatic route.
+  private recoverContact(a: Agent, agents: Agent[], step: number) {
+    const head = a.path[0],
+      d = 2 * this.radius;
+    if (!step || (a.path.length === 1 && distance(a, head) <= d)) return;
+    if (
+      a.path.length > 1 &&
+      !a.path.find((p) => p.routed || p.destination)?.routed
+    )
+      return;
+    const parked = agents.filter(
+      (b) => !b.path.length && distance(a, b) < d + 1e-6,
+    );
+    if (!parked.length) {
+      if (head.blockedTicks) delete head.blockedTicks;
+      return;
+    }
+    const ticks = (head.blockedTicks ?? 0) + 1;
+    if (ticks * step < d) {
+      // A straight path may use the caller's target object directly.
+      a.path[0] = { ...head, blockedTicks: ticks };
+      return;
+    }
+    if (head.blockedTicks) delete head.blockedTicks;
+    for (const blocker of parked)
+      if (this.detour(a, a, blocker, agents, "blocked")) break;
+  }
+
   step(agents: Agent[], dt: number, contacts = false) {
     const before = agents.map((a) => ({
       x: a.x,
@@ -794,14 +864,23 @@ export class Field {
                     !both ||
                     distance(start.goal, other) < diameter)
                 ) {
-                  if (both && !start.goal.destination && other.path[0]) {
-                    this.pass(u, start, other);
-                    start.length = u.path.length;
-                  } else if (!both && this.detour(u, start, other, agents)) {
+                  if (
+                    this.detour(
+                      u,
+                      start,
+                      other,
+                      agents,
+                      both ? "arriving" : "parked",
+                    )
+                  ) {
                     start.length = u.path.length;
                     u.x = start.x;
                     u.y = start.y;
                     continue;
+                  }
+                  if (both && !start.goal.destination && other.path[0]) {
+                    this.pass(u, start, other);
+                    start.length = u.path.length;
                   }
                 }
                 const cross =
@@ -881,6 +960,11 @@ export class Field {
           distance(a, s.goal) > (limits?.get(a) ?? a.speed * dt) + 0.001
         )
           a.path.unshift(s.goal);
+        else if (s.goal && s.goal === a.path[0] && !s.goal.destination) {
+          if (distance(s, a) < 1e-6)
+            this.recoverContact(a, agents, limits?.get(a) ?? a.speed * dt);
+          else if (s.goal.blockedTicks) delete s.goal.blockedTicks;
+        }
       }
       return;
     }
