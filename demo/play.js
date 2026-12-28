@@ -1,5 +1,4 @@
 import { bindMap, drawMap } from "../ui/minimap.js";
-import { drawRoutes } from "../ui/routes.js";
 import {
   squadLabels,
   regroup,
@@ -320,7 +319,6 @@ function draw() {
     ctx.fillRect(d.x, d.y, p.x - d.x, p.y - d.y);
     ctx.strokeRect(d.x, d.y, p.x - d.x, p.y - d.y);
   }
-  drawRoutes(ctx, units, selected, (p) => cam.screen(tile(p)), animationTime);
   ctx.strokeStyle = "#183f9b";
   ctx.lineWidth = 2;
   for (const m of markers) {
@@ -379,6 +377,7 @@ function renderUnits() {
     shownSelection,
     shownPreview,
     idleMotion.checked ? animationTime : 0,
+    { units, selected: shownSelection, time: animationTime },
   );
 }
 // Advance at the simulation cadence, including a short easing tail after a stop.

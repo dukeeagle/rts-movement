@@ -1,3 +1,4 @@
+import { length2D, bearing, sine, cosine } from "./geometry.js";
 import type { Point } from "./index.js";
 export type Rect = { x: number; y: number; w: number; h: number };
 export type Formation = "block" | "line" | "split" | "staggered";
@@ -5,11 +6,11 @@ export type Agent = Point & {
   id: number;
   // Only order endpoints carry the requested formation center. Navigation
   // corners don't become waypoints, even after a JSON save and reload.
-  path: (Point & { destination?: Point })[];
+  path: (Point & { destination?: Point; pace?: number })[];
   speed: number;
   heading: number;
 };
-const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+const distance = (a: Point, b: Point) => length2D(a.x - b.x, a.y - b.y);
 export const inside = (p: Point, r: Rect) =>
   Math.abs(p.x - r.x) < r.w / 2 && Math.abs(p.y - r.y) < r.h / 2;
 const clamp = (x: number, h: number) => Math.max(-h, Math.min(h, x));
@@ -63,6 +64,29 @@ export class Field {
       Math.abs(p.y) <= this.halfHeight - this.radius &&
       !this.obstacles.some((r) => inside(p, r))
     );
+  }
+  // Screen clicks may land in scenery beyond the map or on a solid prop.
+  // Only input adapters snap. Replayed and networked orders stay strict.
+  groundTarget(point: Point): Point {
+    const x = clamp(point.x, this.halfWidth - this.radius);
+    const y = clamp(point.y, this.halfHeight - this.radius);
+    if (this.valid({ x, y })) return { x, y };
+    // The closest free point lies on a face or at an intersection of
+    // faces, including intersections of overlapping clearance margins.
+    const xs = [x], ys = [y];
+    for (const r of this.obstacles) {
+      xs.push(r.x - r.w / 2 - 1e-6, r.x + r.w / 2 + 1e-6);
+      ys.push(r.y - r.h / 2 - 1e-6, r.y + r.h / 2 + 1e-6);
+    }
+    let best = { x, y }, cost = Infinity;
+    for (const u of xs) for (const v of ys) {
+      const d = (point.x - u) ** 2 + (point.y - v) ** 2;
+      if (d < cost && this.valid({ x: u, y: v })) {
+        cost = d;
+        best = { x: u, y: v };
+      }
+    }
+    return best;
   }
   // Test the physical wall, without the clearance reserved for walking.
   clearLine(a: Point, b: Point) {
@@ -226,6 +250,28 @@ export class Field {
         plans.push(path);
       }
     }
+    // Equalise arrival time at the next rank, including the distance each
+    // unit must walk around obstacles. A replacement order discards its pace.
+    const mixed =
+      sorted.some((u) => u.speed !== sorted[0].speed) &&
+      sorted.every((u) => u.speed > 0);
+    if (mixed) {
+      const lengths = plans.map((path, i) => {
+        let from = start(sorted[i]),
+          total = 0;
+        for (const p of path) {
+          total += distance(from, p);
+          from = p;
+        }
+        return total;
+      });
+      const duration = Math.max(...lengths.map((n, i) => n / sorted[i].speed));
+      if (duration > 0)
+        plans.forEach((path, i) => {
+          const pace = Math.min(sorted[i].speed, lengths[i] / duration);
+          if (pace > 0) plans[i] = path.map((p) => ({ ...p, pace }));
+        });
+    }
     sorted.forEach((u, i) => {
       const end = plans[i].at(-1)!;
       Object.assign(end, { destination: { x: at.x, y: at.y } });
@@ -243,7 +289,7 @@ export class Field {
     neighbors: readonly Agent[],
   ) {
     const radius = Math.max(this.radius * 2, reach - this.radius * 0.35);
-    const angle = Math.atan2(a.y - target.y, a.x - target.x);
+    const angle = bearing(a.y - target.y, a.x - target.x);
     const slots = Math.max(6, Math.floor((Math.PI * radius) / this.radius));
     const side = a.id % 2 ? 1 : -1;
     for (let i = 0; i < slots; i++) {
@@ -251,8 +297,8 @@ export class Field {
         angle +
         (side * (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 2 * Math.PI) / slots;
       const p = {
-        x: target.x + radius * Math.cos(theta),
-        y: target.y + radius * Math.sin(theta),
+        x: target.x + radius * cosine(theta),
+        y: target.y + radius * sine(theta),
       };
       if (!this.valid(p) || !this.visible(p, target)) continue;
       if (
@@ -276,15 +322,17 @@ export class Field {
         }))
       : null;
     for (const a of agents) {
-      let travel = a.speed * dt;
-      while (travel > 0 && a.path.length) {
+      let remaining = dt;
+      while (remaining > 0 && a.path.length && a.speed > 0) {
         const b = a.path[0],
+          speed = Math.min(a.speed, b.pace ?? a.speed),
+          travel = speed * remaining,
           d = distance(a, b);
-        if (d > 0.01) a.heading = Math.atan2(b.x - a.x, b.y - a.y);
+        if (d > 0.01) a.heading = bearing(b.x - a.x, b.y - a.y);
         if (d <= travel) {
           a.x = b.x;
           a.y = b.y;
-          travel -= d;
+          remaining -= d / speed;
           a.path.shift();
         } else {
           a.x += ((b.x - a.x) * travel) / d;
@@ -306,7 +354,7 @@ export class Field {
               x = a.x - b.x,
               y = a.y - b.y;
             if (x * x + y * y >= diameter * diameter) continue;
-            const d = Math.hypot(x, y),
+            const d = length2D(x, y),
               nx = d ? x / d : 1,
               ny = d ? y / d : 0;
             const both = before[i].goal && before[j].goal;
@@ -334,7 +382,7 @@ export class Field {
               }
               const factor = Math.min(
                 1,
-                (u.speed * dt) / (Math.hypot(dx, dy) || 1),
+                (u.speed * dt) / (length2D(dx, dy) || 1),
               );
               const p = { x: start.x + dx * factor, y: start.y + dy * factor };
               if (

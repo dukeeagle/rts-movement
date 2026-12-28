@@ -1,3 +1,4 @@
+export * from "./geometry.js";
 export * from "./movement.js";
 export type Point = { x: number; y: number };
 export class Camera {

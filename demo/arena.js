@@ -1,3 +1,4 @@
+import { worldRoutes } from "../ui/world-routes.js";
 import * as T from "three";
 const theta = 0.285,
   co = Math.cos(theta),
@@ -47,6 +48,8 @@ const ROOT = 0,
   // Swordsman only.
   CHEST = 9,
   CAPE = 10,
+  SHIN_L = 11,
+  SHIN_R = 12,
   // Knight only. LEG and FOOT are the horse's front legs and hooves.
   RIDER = 9,
   NECK = 10,
@@ -91,7 +94,7 @@ function glance(t, id, seed) {
     (hold(s, 0.1, 1.6, 0.32) - 0.65 * hold(s, 1.4, 2.8, 0.36))
   );
 }
-export function arena(canvas, present) {
+export function arena(canvas, present, { articulated = false } = {}) {
   const renderer = new T.WebGLRenderer({
     canvas,
     antialias: true,
@@ -121,6 +124,7 @@ export function arena(canvas, present) {
   const board = new T.Group();
   board.rotation.y = -theta;
   scene.add(board);
+  const routes=worldRoutes(T,scene,board.rotation.y);
   const matte = (color) =>
     new T.MeshStandardMaterial({ color, roughness: 0.95 });
   const limestone = matte(0xd9c8a4),
@@ -599,7 +603,11 @@ export function arena(canvas, present) {
       bone = s > 0 ? FOOT_L : FOOT_R;
       part(cube, LEATHER, [s * 0.075, 0.035, 0.022], [0.085, 0.07, 0.155]);
       bone = s > 0 ? LEG_L : LEG_R;
-      part(rod, MAIL, [s * 0.075, 0.125, 0], [0.085, 0.15, 0.09]);
+      if (articulated) {
+        part(rod, MAIL, [s * 0.075, 0.1775, 0], [0.085, 0.115, 0.09]);
+        bone = s > 0 ? SHIN_L : SHIN_R;
+        part(rod, MAIL, [s * 0.075, 0.0825, 0], [0.081, 0.105, 0.085]);
+      } else part(rod, MAIL, [s * 0.075, 0.125, 0], [0.085, 0.15, 0.09]);
     }
     bone = BODY;
     part(skirt, BLUE, [0, 0.25, 0], [0.32, 0.18, 0.26]);
@@ -770,11 +778,11 @@ export function arena(canvas, present) {
       idle = 1 - w,
       // One full left-right cycle every 1.26 tiles. The left foot is planted
       // while s > 0 and furthest forward at c = 1.
-      phase = (a.stride ?? 0) * 5 + s1 * 2.2,
+      phase = articulated && a.feet ? TAU * a.cycle : (a.stride ?? 0) * 5 + s1 * 2.2,
       c = Math.cos(phase) * w,
       s = Math.sin(phase) * w,
       // Highest with the legs apart, lowest over the planted foot.
-      hop = w > 0 ? (c * c) / w : 0;
+      hop = articulated && a.feet ? -w * Math.cos(2 * phase - 0.4 * Math.PI) : w > 0 ? (c * c) / w : 0;
     const breath = Math.sin(t * (1.7 + 0.5 * s2) + s1 * TAU) * idle,
       drift = Math.sin(t * (0.6 + 0.25 * s1) + s2 * TAU),
       sway = drift * (1.5 - 0.5 * drift * drift) * idle;
@@ -823,12 +831,29 @@ export function arena(canvas, present) {
       0,
       -0.08 * s + 0.03 * sway,
     );
+    if (articulated && a.feet) {
+      for (let i = 0; i < 2; i++) {
+        const x = i ? -0.075 : 0.075;
+        const target = a.feet[i], z = w * target.reach;
+        const lift = w * target.lift * 0.115;
+        const height = 0.18 - 0.023 * w + 0.022 * hop - lift;
+        const bend = Math.acos(Math.min(1, Math.hypot(height, z) / 0.2));
+        const thigh = i ? LEG_R : LEG_L, shin = i ? SHIN_R : SHIN_L;
+        joint(k, thigh, ROOT, x, 0.23, 0, 0, height + lift - 0.18, 0, Math.atan2(-z, height) - bend, 0, 0);
+        joint(k, shin, thigh, x, 0.13, 0, 0, 0, 0, 2 * bend, 0, 0);
+        joint(k, i ? FOOT_R : FOOT_L, ROOT, x, 0.05, 0, 0, lift, z, -w * target.roll, 0, 0);
+      }
+      return;
+    }
     const rise = 0.012 * hop;
     leg(k, LEG_L, FOOT_L, 0.075, 0.22, 0, 0.62 * c, Math.max(0, -s), 0.06, rise, 0);
     leg(
       k, LEG_R, FOOT_R, -0.075, 0.22, 0,
       -0.62 * c, Math.max(0, s), 0.06, rise, -0.38 * tap,
     );
+    if (!articulated) return;
+    joint(k, SHIN_L, LEG_L, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    joint(k, SHIN_R, LEG_R, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   }
   function poseKnight(k, a, t) {
     const id = a.id,
@@ -989,7 +1014,8 @@ export function arena(canvas, present) {
     out[o + 3] = out[o + 7] = out[o + 11] = 0;
     out[o + 15] = 1;
   }
-  function render(cam, agents, selected = NONE, preview = NONE, time = 0) {
+  function render(cam, agents, selected = NONE, preview = NONE, time = 0, orders) {
+    if (orders) routes(orders.units, orders.selected, orders.time ?? time);
     const x = (cam.x + cam.y) * r,
       y = (cam.y - cam.x) * r;
     const scale = 48 * Math.SQRT2 * cam.zoom;

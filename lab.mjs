@@ -1,5 +1,5 @@
 import { rooms, spawn } from "./demo/rooms.js";
-import { Field, inside } from "./dist/index.js";
+import { Field, inside, bearing, sine, cosine } from "./dist/index.js";
 import assert from "node:assert/strict";
 for (const room of rooms) {
   const f = new Field(17, 14, room.walls),
@@ -129,3 +129,13 @@ assert.deepEqual(
   [1, -1],
 );
 console.log("Head-on traffic passed within the per-tick movement budget");
+
+// Exact replay agreement can still hide a shared geometry error.
+for (let i = -8192; i <= 8192; i++) {
+  const angle = (i * Math.PI) / 1024;
+  assert(Math.abs(sine(angle) - Math.sin(angle)) < 1e-14);
+  assert(Math.abs(cosine(angle) - Math.cos(angle)) < 1e-14);
+  const x = Math.cos(angle),
+    y = Math.sin(angle);
+  assert(Math.abs(bearing(y, x) - Math.atan2(y, x)) < 1e-14);
+}
