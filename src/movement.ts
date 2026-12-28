@@ -215,6 +215,23 @@ export class Field {
     route.push(path[path.length - 1]);
     return route;
   }
+  // A destination between bodies can be valid but cut off from the field.
+  // Follow possible final edges backwards, testing visibility in the same
+  // direction as A*. Only exhausting the incoming component proves failure.
+  // Stop at three corners so ordinary detours still use the original search.
+  private sealed(a: Point, b: Point) {
+    const pocket = [b];
+    for (let i = 0; i < pocket.length; i++) {
+      const end = pocket[i];
+      if (i && this.visible(a, end)) return false;
+      for (const corner of this.corners) {
+        if (pocket.includes(corner) || !this.visible(corner, end)) continue;
+        if (pocket.length === 4) return false;
+        pocket.push(corner);
+      }
+    }
+    return true;
+  }
   route(a: Point, b: Point): Point[] {
     if (!this.valid(b)) return [];
     if (this.visible(a, b)) return [b];
@@ -222,20 +239,26 @@ export class Field {
       // Euclidean distance is admissible for this visibility graph.
       remaining = nodes.map((p) => distance(p, b)),
       cost = nodes.map(() => Infinity),
-      from = nodes.map(() => -1),
-      done = new Set<number>();
+      from = nodes.map(() => -1);
     cost[0] = 0;
+    let expanded = 0;
     while (true) {
       let u = -1;
       for (let i = 0; i < nodes.length; i++)
-        if (
-          !done.has(i) &&
-          cost[i] + remaining[i] < (u < 0 ? Infinity : cost[u] + remaining[u])
-        )
+        if (cost[i] + remaining[i] < (u < 0 ? Infinity : cost[u] + remaining[u]))
           u = i;
       if (u < 0) return [];
       if (u === 1) break;
-      done.add(u);
+      // Skip the reverse probe on small fields and easy detours.
+      if (
+        ++expanded === 4 &&
+        cost[1] === Infinity &&
+        this.corners.length >= 32 &&
+        this.sealed(a, b)
+      )
+        return [];
+      // An infinite priority closes this node without a second visited set.
+      remaining[u] = Infinity;
       // Only corners are fixed for the lifetime of this Field. Reuse each
       // directed test exactly as evaluated, even on grazing paths. Allocate
       // on first expansion and cap the full graph at 4 MiB.
@@ -436,14 +459,12 @@ export class Field {
     return true;
   }
   step(agents: Agent[], dt: number, contacts = false) {
-    const before = contacts
-      ? agents.map((a) => ({
-          x: a.x,
-          y: a.y,
-          goal: a.path[0],
-          length: a.path.length,
-        }))
-      : null;
+    const before = agents.map((a) => ({
+      x: a.x,
+      y: a.y,
+      goal: a.path[0],
+      length: a.path.length,
+    }));
     // Bound collision corrections by terrain-adjusted travel too. The ordinary
     // solver keeps its original movement budget when no surface rules apply.
     const rule = this.travel;
@@ -481,7 +502,7 @@ export class Field {
         }
       }
     }
-    if (before) {
+    if (contacts) {
       // Project overlapping moves back onto the contact plane. Resting agents
       // hold their ground. Bound every correction by this tick's travel budget.
       const diameter = 2 * this.radius;
@@ -581,7 +602,8 @@ export class Field {
         for (const unit of [a, b]) {
           const s = unit === a ? 1 : -1,
             p = { x: unit.x + s * dx, y: unit.y + s * dy };
-          const start = starts[s === 1 ? i : j];
+          const index = s === 1 ? i : j;
+          const start = starts[index];
           if (
             unit.path.length &&
             distance(start, p) > (limits?.get(unit) ?? unit.speed * dt) * 0.8
@@ -589,6 +611,8 @@ export class Field {
             continue;
           if (
             this.valid(p) &&
+            // The endpoint alone can hide a diagonal cut across a corner.
+            this.visible(before[index], p) &&
             (!unit.path.length || this.visible(p, unit.path[0]))
           ) {
             unit.x = p.x;

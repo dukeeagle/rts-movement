@@ -23,19 +23,23 @@ export function movementChecks(api, check) {
       "Route two unit types to separate goals",
     ],
   };
+  function trainingOrder(room) {
+    const f = new Field(17, 14, room.walls),
+      units = spawn(room.n);
+    for (const z of room.goals)
+      assert(
+        f.order(
+          units.filter((a) => !z.type || a.type === z.type),
+          z,
+          "block",
+        ),
+      );
+    return { f, units };
+  }
   for (const room of rooms) {
     const [id, name] = training[room.name];
     check(id, "Routing", name, () => {
-      const f = new Field(17, 14, room.walls),
-        units = spawn(room.n);
-      for (const z of room.goals)
-        assert(
-          f.order(
-            units.filter((a) => !z.type || a.type === z.type),
-            z,
-            "block",
-          ),
-        );
+      const { f, units } = trainingOrder(room);
       let i = 0;
       for (; i < 1800 && units.some((a) => a.path.length); i++) {
         f.step(units, 1 / 60);
@@ -57,6 +61,248 @@ export function movementChecks(api, check) {
       return room.n + " units reached their goals in " + i + " ticks";
     });
   }
+  check(
+    "denseRoster",
+    "Selection",
+    "Check thin boxes and changed ownership in 10,000-unit rosters",
+    () => {
+      // At this scale successive diagonals land three CSS pixels apart.
+      const camera = new Camera(800, 600, 0, 0, 1 / 32);
+      const actors = Array.from({ length: 10000 }, (_, i) => {
+        const col = i % 100,
+          row = Math.floor(i / 100);
+        return {
+          id: i + 1,
+          role: "unit",
+          x: col - row,
+          y: col + row,
+          owner: 1,
+        };
+      });
+      const c = new RTSController(
+        camera,
+        () => actors.filter((a) => a.owner === 1),
+        () => {},
+      );
+      const checkStrip = (expected) => {
+        const a = { x: 550, y: 300 },
+          b = { x: 550, y: 448.5 };
+        assert.deepEqual([...c.selectionView(a, b).preview], expected);
+        c.box(b, a);
+        assert.deepEqual([...c.selected], expected);
+      };
+      const strip = Array.from({ length: 100 }, (_, row) => row * 100 + 51);
+      checkStrip(strip);
+      actors[50].owner = 2;
+      actors[150].x++;
+      actors[150].y++;
+      actors[249].x++;
+      actors[249].y++;
+      actors.splice(350, 1);
+      checkStrip([250, 251, ...strip.slice(4)]);
+      c.box({ x: 400, y: 300 }, { x: 697, y: 448.5 });
+      assert.equal(c.selected.size, 9998);
+      return "100 on the strip, then 98 after ownership, motion, despawn and coincident centers";
+    },
+  );
+  check(
+    "clipped",
+    "Formations",
+    "Verify clipped ranks and reassignment during a march",
+    () => {
+      const field = new Field(17, 14, [{ x: 15, y: 10, w: 1.8, h: 3 }]);
+      for (const form of ["line", "block", "split", "staggered"]) {
+        const squad = spawn(16);
+        function assign(at) {
+          assert(field.order(squad, at, form));
+          const slots = squad.map((u) => u.path.at(-1));
+          assert(slots.every((p) => field.valid(p)));
+          assert.equal(
+            new Set(slots.map((p) => p.x + "," + p.y)).size,
+            squad.length,
+          );
+          for (const p of slots) assert.deepEqual(p.destination, at);
+          return slots;
+        }
+        assign({ x: 16.7, y: 13.7 });
+        for (let t = 0; t < 80; t++) field.step(squad, 1 / 60);
+        assert(squad.every((u) => u.path.length));
+        const final = assign({ x: 16.7, y: -13.7 });
+        const before = structuredClone(squad);
+        assert(!field.order(squad, { x: 15, y: 10 }, form));
+        assert.deepEqual(squad, before);
+        for (let t = 0; t < 900 && squad.some((u) => u.path.length); t++)
+          field.step(squad, 1 / 60);
+        for (const [i, u] of squad.entries()) {
+          assert.equal(u.path.length, 0);
+          assert(
+            Math.hypot(u.x - final[i].x, u.y - final[i].y) < field.radius / 2,
+          );
+        }
+      }
+      return "Four formations, 16 units each, retargeted between two map boundaries";
+    },
+  );
+  check(
+    "sweeps",
+    "Routing",
+    "Check swept segments against independently expanded walls",
+    () => {
+      // Separating-axis test against horizontal, vertical and segment-normal
+      // axes, independent of the route solver's slab intersection.
+      function enters(a, b, r, radius) {
+        const x = (a.x + b.x) / 2 - r.x,
+          y = (a.y + b.y) / 2 - r.y;
+        const dx = (b.x - a.x) / 2,
+          dy = (b.y - a.y) / 2;
+        const w = r.w / 2 + radius,
+          h = r.h / 2 + radius;
+        return (
+          Math.abs(x) < w + Math.abs(dx) &&
+          Math.abs(y) < h + Math.abs(dy) &&
+          ((!dx && !dy) ||
+            Math.abs(x * dy - y * dx) < w * Math.abs(dy) + h * Math.abs(dx))
+        );
+      }
+      const wall = { x: 0, y: 0, w: 1.5, h: 1.5 };
+      assert(!enters({ x: 0, y: 2 }, { x: 2, y: 0 }, wall, 0.25));
+      assert(enters({ x: 0, y: 1.99 }, { x: 2, y: 0 }, wall, 0.25));
+      // Two stationary bodies can also push one another through a corner.
+      const corner = new Field(4, 4, [wall]);
+      const pair = [
+        { x: 0.98, y: 1.02 },
+        { x: 0.8, y: 1.29 },
+      ].map((p, id) => ({ ...p, id, path: [], speed: 3, heading: 0 }));
+      const start = { ...pair[0] };
+      corner.step(pair, 1 / 60);
+      assert(!enters(start, pair[0], wall, corner.radius));
+      let count = 0;
+      for (const room of rooms) {
+        const { f, units } = trainingOrder(room);
+        for (let t = 0; t < 1800 && units.some((u) => u.path.length); t++) {
+          const prev = units.map(({ x, y }) => ({ x, y }));
+          f.step(units, 1 / 60);
+          for (const [i, u] of units.entries())
+            for (const r of room.walls) {
+              count++;
+              if (enters(prev[i], u, r, f.radius))
+                assert.fail(
+                  room.name +
+                    " unit " +
+                    u.id +
+                    " crossed a wall at tick " +
+                    (t + 1),
+                );
+            }
+        }
+        assert(units.every((u) => !u.path.length));
+      }
+      return (
+        count.toLocaleString("en-US") +
+        " segment and wall pairs across all three rooms"
+      );
+    },
+  );
+  // Both squads use contact resolution. Time starts when orders issue,
+  // and arrival requires ten ticks within half a radius of the exact slot.
+  function traffic(n, gap) {
+    const walls = gap
+      ? [-1, 1].map((i) => ({
+          x: 0,
+          y: i * (4 + gap / 4),
+          w: 2.5,
+          h: 8 - gap / 2,
+        }))
+      : [];
+    const field = new Field(8, 8, walls);
+    const squad = spawn(n * 2);
+    for (const [i, u] of squad.entries()) {
+      const rank = ((i % n) - (n - 1) / 2) * 0.69;
+      u.speed = (i % n) % 2 ? 3.7 : 4.4;
+      u.x = i < n ? -5 : gap ? 5 : rank;
+      u.y = i < n || gap ? rank : 5;
+    }
+    assert(field.order(squad.slice(0, n), { x: 5, y: 0 }, "line"));
+    assert(
+      field.order(
+        squad.slice(n),
+        gap ? { x: -5, y: 0 } : { x: 0, y: -5 },
+        "line",
+      ),
+    );
+    const traces = squad.map((u) => ({
+      goal: u.path.at(-1),
+      still: 0,
+      wait: 0,
+      arrived: null,
+    }));
+    let overlap = 0,
+      maxWait = 0,
+      collisions = 0;
+    for (let t = 1; t <= 600; t++) {
+      const prev = squad.map(({ x, y }) => ({ x, y }));
+      field.step(squad, 1 / 60, true);
+      let depth = 0;
+      for (const [i, u] of squad.entries()) {
+        const rec = traces[i];
+        assert(field.valid(u));
+        const travel = Math.hypot(u.x - prev[i].x, u.y - prev[i].y);
+        assert(travel <= u.speed / 60 + 1e-8);
+        rec.wait =
+          u.path.length && travel < field.radius / 120 ? rec.wait + 1 : 0;
+        maxWait = Math.max(maxWait, rec.wait);
+        const reached =
+          !u.path.length &&
+          Math.hypot(u.x - rec.goal.x, u.y - rec.goal.y) < field.radius / 2;
+        rec.still = reached ? rec.still + 1 : 0;
+        if (rec.still === 10) rec.arrived = t - 9;
+        for (let j = 0; j < i; j++)
+          depth = Math.max(
+            depth,
+            field.radius * 2 - Math.hypot(u.x - squad[j].x, u.y - squad[j].y),
+          );
+      }
+      if (depth > 1e-5) collisions++;
+      overlap = Math.max(overlap, depth);
+      if (traces.every((r) => r.still >= 10)) break;
+    }
+    const missed = squad.filter((_, i) => traces[i].still < 10);
+    const ticks = traces.map((r) => r.arrived);
+    const detail =
+      squad.length +
+      " actors" +
+      (gap ? " through " + gap + " tiles" : "") +
+      ", " +
+      missed.length +
+      " missed, " +
+      maxWait +
+      " ticks waiting, " +
+      collisions +
+      " ticks overlapping by up to " +
+      overlap.toFixed(3) +
+      " tiles";
+    assert.equal(missed.length, 0, detail);
+    return (
+      detail +
+      ", arrivals " +
+      Math.min(...ticks) +
+      "–" +
+      Math.max(...ticks) +
+      " ticks"
+    );
+  }
+  check(
+    "crossings",
+    "Formations",
+    "Measure overlap and arrival spread as mixed ranks cross",
+    () => traffic(6, 0),
+  );
+  check(
+    "opposing",
+    "Routing",
+    "Measure opposing traffic in 1.5- and 2.5-tile gates",
+    () => [traffic(4, 1.5), traffic(6, 2.5)].join(". "),
+  );
   function controller() {
     const actors = [
       { id: 31, role: "worker", x: 0, y: 0 },

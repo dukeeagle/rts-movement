@@ -35,32 +35,6 @@ await browserChecks((...args) => check("browser-checks.mjs", ...args));
 // Keep the proposed experiments linked to their protocols.
 for (const [id, system, name, source = "research/PIPELINE.md"] of [
   [
-    "denseRoster",
-    "Selection",
-    "Check thin boxes and changed ownership in 10,000-unit rosters",
-  ],
-  [
-    "clipped",
-    "Formations",
-    "Verify clipped ranks and reassignment during a march",
-  ],
-  [
-    "crossings",
-    "Formations",
-    "Measure overlap and arrival spread as mixed ranks cross",
-  ],
-  [
-    "opposing",
-    "Routing",
-    "Measure jams and waiting time with opposing gate traffic",
-    "research/PLAYTEST.md",
-  ],
-  [
-    "sweeps",
-    "Routing",
-    "Check swept segments against independently expanded walls",
-  ],
-  [
     "paint",
     "Responsiveness",
     "Measure input to visible feedback and first motion on two devices",
