@@ -46,6 +46,29 @@ Already have a simulation? Use `Camera`, `RTSController` and `bindControls` to t
 
 Run `bun run build` to rebuild the demo and `bun run check` to exercise the built library in all three rooms.
 
+## Schedule a crowded gate
+
+For dense groups with hard contacts, use `scheduleMarch` from `rts-movement`. Pass both directions together. The planner fills the far side of each formation first and reserves each moving segment at a fixed tick rate. The regular `field.order` and soft separation remain the default for the training yard.
+
+```ts
+import { scheduleMarch } from "rts-movement"
+
+const dt = 1 / 60
+const accepted = scheduleMarch(field, [
+  { units: eastbound, at: { x: 13, y: 0 }, form: "block" },
+  { units: westbound, at: { x: -13, y: 0 }, form: "block" },
+], { dt, stationary: guards, maxTicks: 6000 })
+
+// In the simulation loop, run once per fixed tick.
+field.step([...eastbound, ...westbound, ...guards], dt, true)
+```
+
+On success, each unit carries its route, pace and optional `waitTicks` in its ordinary path. Save the units as JSON and resume with the same terrain, speeds, tick duration and stationary bodies. Planning is synchronous and can be expensive for large groups. Run it once per order, outside the render loop.
+
+On failure, `accepted` is false and all previous orders stay in place. There is no automatic fallback. The planner conservatively reserves square clearance around stationary bodies, waits and final slots. Blocked exits, overlapping starts or destinations, duplicate IDs, immobile actors and routes outside the time budget can prevent a schedule. A different departure order may be feasible. The defaults are a 60 Hz step and a 3,600-tick limit.
+
+To replace a march, submit its groups again from their current positions. A stopped unit needs an empty `path`. To cancel the entire march, clear every participating path, including pending departures. When a unit stops early, a new actor enters the corridor or terrain changes, replan the remaining groups with the new stationary positions. New movement and appended orders have no reservations in the previous schedule.
+
 ## Movement report
 
 Install Chromium with `bunx playwright install chromium`. Run `bun run parity` to exercise the TypeScript sources and the offline [Play.html](Play.html) in a fresh browser profile. Rebuild the page with `bun run build` after changing its sources. The command writes `output/parity.json` or the path in `RTS_REPORT`. A failed check or unavailable browser leaves the report available and exits with a nonzero status.

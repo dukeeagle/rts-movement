@@ -1,5 +1,6 @@
 export * from "./geometry.js";
 export * from "./movement.js";
+export * from "./march.js";
 export type Point = { x: number; y: number };
 export class Camera {
   constructor(

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { rooms, spawn } from "./demo/rooms.js";
+import { marchChecks } from "./march-checks.mjs";
 
 // CI runs the built package. The dashboard runs these same assertions directly
 // against the current sources, including in a checkout without a dist folder.
@@ -15,6 +16,7 @@ export function movementChecks(api, check) {
     chord,
     definitiveBindings,
   } = api;
+  marchChecks(api, check);
   const training = {
     "Move the squad": ["squad", "Move a mixed squad to a single goal"],
     "Clear the gate": ["gate", "Route a squad through the narrow gate"],

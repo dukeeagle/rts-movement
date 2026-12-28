@@ -6,7 +6,7 @@ export type Agent = Point & {
   id: number;
   // Only order endpoints carry the requested formation center. Navigation
   // corners don't become waypoints, even after a JSON save and reload.
-  path: (Point & { destination?: Point; pace?: number })[];
+  path: (Point & { destination?: Point; pace?: number; waitTicks?: number })[];
   speed: number;
   heading: number;
 };
@@ -520,7 +520,7 @@ export class Field {
     const before = agents.map((a) => ({
       x: a.x,
       y: a.y,
-      goal: a.path[0],
+      goal: a.path[0]?.waitTicks ? undefined : a.path[0],
       length: a.path.length,
     }));
     // Bound collision corrections by terrain-adjusted travel too. The ordinary
@@ -528,6 +528,12 @@ export class Field {
     const rule = this.travel;
     const limits = rule ? new Map<Agent, number>() : undefined;
     for (const a of agents) {
+      // Scheduled departures are resting contacts until their reserved tick.
+      const first = a.path[0];
+      if (first?.waitTicks) {
+        if (--first.waitTicks === 0) delete first.waitTicks;
+        continue;
+      }
       let remaining = dt;
       while (remaining > 0 && a.path.length && a.speed > 0) {
         const b = a.path[0],
