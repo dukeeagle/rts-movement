@@ -1,6 +1,7 @@
 import { browserChecks } from "./browser-checks.mjs";
 import * as movement from "./src/index.ts";
 import { movementChecks } from "./checks.mjs";
+import { formationSweep } from "./research/formation-sweep.mjs";
 import { writeReport } from "./report.mjs";
 
 const checks = [];
@@ -49,7 +50,14 @@ for (const [id, system, name, source = "research/PIPELINE.md"] of [
   checks.push({ id, system, name, status: "planned", source });
 
 const report = process.env.RTS_REPORT || "output/parity.json";
-writeReport(report, { version: 1, repo: "rts-movement", checks });
+const formations = formationSweep();
+console.log(
+  formations.arrived +
+    "/" +
+    formations.tested +
+    " seeded formations arrived on time",
+);
+writeReport(report, { version: 1, repo: "rts-movement", checks, formations });
 console.log(
   report,
   ...["passed", "failed", "planned", "unrun"].map(
