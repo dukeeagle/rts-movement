@@ -84,3 +84,29 @@ for (let tick = 0; tick < 600 && scout.path.length; tick++) {
 }
 assert(reached);
 assert.deepEqual([scout.x, scout.y, scout.path], [6, 6, []]);
+
+// Two movers must pass each other without either tunneling or deadlocking.
+const lane = new Field(5, 5, []);
+const passers = [-1, 1].map((x, id) => ({
+  id,
+  x,
+  y: 0,
+  heading: 0,
+  speed: 2,
+  path: [{ x: -x, y: 0 }],
+}));
+for (let tick = 0; tick < 160; tick++) {
+  const old = structuredClone(passers);
+  lane.step(passers, 1 / 60, true);
+  const [a, b] = passers;
+  assert(Math.hypot(a.x - b.x, a.y - b.y) >= 0.49);
+  for (const u of passers)
+    assert(
+      Math.hypot(u.x - old[u.id].x, u.y - old[u.id].y) <= u.speed / 60 + 1e-8,
+    );
+}
+assert.deepEqual(
+  passers.map((u) => u.x),
+  [1, -1],
+);
+console.log("Head-on traffic passed within the per-tick movement budget");

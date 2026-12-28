@@ -226,7 +226,47 @@ export class Field {
     });
     return true;
   }
-  step(agents: Agent[], dt: number) {
+  // Close pursuit targets a reachable spot on the near side of the target.
+  // A blocked approach can fan out to either flank without moving the front rank.
+  approach(
+    a: Agent,
+    target: Agent,
+    reach: number,
+    neighbors: readonly Agent[],
+  ) {
+    const radius = Math.max(this.radius * 2, reach - this.radius * 0.35);
+    const angle = Math.atan2(a.y - target.y, a.x - target.x);
+    const slots = Math.max(6, Math.floor((Math.PI * radius) / this.radius));
+    const side = a.id % 2 ? 1 : -1;
+    for (let i = 0; i < slots; i++) {
+      const theta =
+        angle +
+        (side * (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 2 * Math.PI) / slots;
+      const p = {
+        x: target.x + radius * Math.cos(theta),
+        y: target.y + radius * Math.sin(theta),
+      };
+      if (!this.valid(p) || !this.visible(p, target)) continue;
+      if (
+        neighbors.some(
+          (b) => b !== a && b !== target && distance(b, p) < this.radius * 2,
+        )
+      )
+        continue;
+      const route = this.route(a, p);
+      if (route.length) return route;
+    }
+    return this.route(a, { x: target.x, y: target.y });
+  }
+  step(agents: Agent[], dt: number, contacts = false) {
+    const before = contacts
+      ? agents.map((a) => ({
+          x: a.x,
+          y: a.y,
+          goal: a.path[0],
+          length: a.path.length,
+        }))
+      : null;
     for (const a of agents) {
       let travel = a.speed * dt;
       while (travel > 0 && a.path.length) {
@@ -244,6 +284,75 @@ export class Field {
           break;
         }
       }
+    }
+    if (before) {
+      // Project overlapping moves back onto the contact plane. Resting agents
+      // hold their ground. Bound every correction by this tick's travel budget.
+      const diameter = 2 * this.radius;
+      for (let pass = 0; pass < 5; pass++) {
+        let touched = false;
+        for (let i = 0; i < agents.length; i++)
+          for (let j = 0; j < i; j++) {
+            const a = agents[i],
+              b = agents[j],
+              x = a.x - b.x,
+              y = a.y - b.y;
+            if (x * x + y * y >= diameter * diameter) continue;
+            const d = Math.hypot(x, y),
+              nx = d ? x / d : 1,
+              ny = d ? y / d : 0;
+            const both = before[i].goal && before[j].goal;
+            const push = (diameter - d) * (both ? 0.5 : 1);
+            for (const k of [i, j]) {
+              const start = before[k],
+                u = agents[k];
+              if (!start.goal) continue;
+              const sign = k === i ? 1 : -1;
+              let dx = u.x - start.x + sign * push * nx,
+                dy = u.y - start.y + sign * push * ny;
+              // Slide around a stationary blocker instead of running in place.
+              if (pass === 0) {
+                const cross =
+                  sign *
+                  (nx * (start.goal.y - start.y) -
+                    ny * (start.goal.x - start.x));
+                const slide =
+                  sign *
+                  (Math.abs(cross) < 1e-6 ? 1 : Math.sign(cross)) *
+                  push *
+                  0.85;
+                dx -= ny * slide;
+                dy += nx * slide;
+              }
+              const factor = Math.min(
+                1,
+                (u.speed * dt) / (Math.hypot(dx, dy) || 1),
+              );
+              const p = { x: start.x + dx * factor, y: start.y + dy * factor };
+              if (
+                !this.valid(p) ||
+                !this.visible(start, p) ||
+                (u.path.length && !this.visible(p, u.path[0]))
+              )
+                continue;
+              u.x = p.x;
+              u.y = p.y;
+              touched = true;
+            }
+          }
+        if (!touched) break;
+      }
+      for (let i = 0; i < agents.length; i++) {
+        const a = agents[i],
+          s = before[i];
+        if (
+          s.goal &&
+          s.length > a.path.length &&
+          distance(a, s.goal) > a.speed * dt + 0.001
+        )
+          a.path.unshift(s.goal);
+      }
+      return;
     }
     // Soft separation never displaces a unit through a wall or hides its next waypoint.
     const min = this.radius * 2;

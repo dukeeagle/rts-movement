@@ -202,6 +202,15 @@ export class RTSController {
         ]);
     } else this.select(units);
   }
+  groupAction(action: string, ms: number) {
+    const group = /^(save|recall|append|focus)([0-9]+)$/.exec(action);
+    if (!group) return false;
+    const [, op, n] = group;
+    return this.key(n, ms, {
+      ctrl: op === "save" || op === "focus",
+      shift: op === "append" || op === "focus",
+    });
+  }
   key(
     raw: string,
     ms: number,

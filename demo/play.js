@@ -349,13 +349,8 @@ $("map").onpointermove = (e) => {
 function command(action, e) {
   dirty = true;
   const view = { x: cam.x, y: cam.y, zoom: cam.zoom };
-  const group = /^(save|recall|append|focus)([0-9]+)$/.exec(action);
-  if (group) {
-    const [, op, n] = group;
-    ctrl.key(n, e.timeStamp, {
-      ctrl: op === "save" || op === "focus",
-      shift: op === "append" || op === "focus",
-    });
+  if (ctrl.groupAction(action, e.timeStamp)) {
+    const n = action.match(/[0-9]+$/)[0];
     note("Group " + n + " · " + (ctrl.groups.get(+n)?.length || 0) + " units");
   } else if (types.includes(action)) pickForm(types.indexOf(action));
   else

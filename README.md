@@ -40,6 +40,8 @@ for (let i = 0; i < 180; i++) field.step(squad, 1 / 60)
 console.log(squad)
 ```
 
+For close combat, use `field.approach(unit, target, reach, neighbors)` to find a route to a free spot around a target. Assign the returned path to the unit and call `field.step(squad, 1 / 60, true)`. The last argument keeps resting units in place and lets moving units slide past one another within their speed budget.
+
 Already have a simulation? Use `Camera`, `RTSController` and `bindControls` to turn mouse and keyboard input into orders. [The training yard](demo/play.js) shows how to connect them to a renderer.
 
 Run `bun run build` to rebuild the demo and `bun run check` to test all three rooms.
