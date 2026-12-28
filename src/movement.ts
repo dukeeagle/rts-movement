@@ -15,28 +15,21 @@ export const inside = (p: Point, r: Rect) =>
   Math.abs(p.x - r.x) < r.w / 2 && Math.abs(p.y - r.y) < r.h / 2;
 const clamp = (x: number, h: number) => Math.max(-h, Math.min(h, x));
 
-// Intersect the open interior. Grazing a corner is legal.
-function crosses(a: Point, b: Point, r: Rect, inset = 0) {
-  let lo = 0,
-    hi = 1;
-  for (const axis of ["x", "y"] as const) {
-    const d = b[axis] - a[axis],
-      u = r[axis] - a[axis],
-      h = (axis === "x" ? r.w : r.h) * 0.5 - inset - 0.00001;
-    if (Math.abs(d) < 1e-8) {
-      if (Math.abs(u) >= h) return false;
-      continue;
-    }
-    const l = (u - h) / d,
-      t = (u + h) / d;
-    lo = Math.max(lo, Math.min(l, t));
-    hi = Math.min(hi, Math.max(l, t));
-  }
-  return lo < hi;
-}
+// Keep a tile of overlap around every cell. A segment up to two tiles
+// long on each axis then needs only the cell containing its midpoint.
+const cell = (value: number, half: number, count: number) =>
+  Math.max(
+    0,
+    Math.min(count - 1, Math.floor((value / half + 1) * (count / 2))),
+  );
+
 export class Field {
   readonly obstacles: Rect[];
   private corners: Point[] = [];
+  private divisions = 0;
+  private cells: Rect[][] = [];
+  // 0 = unknown, 1 = visible, 2 = blocked.
+  private edges: Uint8Array[] = [];
   constructor(
     public halfWidth: number,
     public halfHeight: number,
@@ -48,6 +41,22 @@ export class Field {
       w: r.w + 2 * radius,
       h: r.h + 2 * radius,
     }));
+    if (walls.length >= 16) {
+      const n = Math.min(32, Math.ceil(Math.sqrt(walls.length)));
+      this.divisions = n;
+      this.cells = Array.from({ length: n * n }, () => []);
+      // Include a little extra padding for roundoff at cell boundaries.
+      for (const r of this.obstacles) {
+        const w = r.w / 2 + 1.0001,
+          h = r.h / 2 + 1.0001;
+        const left = cell(r.x - w, halfWidth, n),
+          right = cell(r.x + w, halfWidth, n),
+          top = cell(r.y - h, halfHeight, n),
+          bottom = cell(r.y + h, halfHeight, n);
+        for (let y = top; y <= bottom; y++)
+          for (let x = left; x <= right; x++) this.cells[y * n + x].push(r);
+      }
+    }
     for (const r of this.obstacles)
       for (const i of [-1, 1])
         for (const j of [-1, 1]) {
@@ -58,11 +67,17 @@ export class Field {
           if (this.valid(p)) this.corners.push(p);
         }
   }
+  private nearby(x: number, y: number) {
+    const n = this.divisions;
+    return n
+      ? this.cells[cell(y, this.halfHeight, n) * n + cell(x, this.halfWidth, n)]
+      : this.obstacles;
+  }
   valid(p: Point) {
     return (
       Math.abs(p.x) <= this.halfWidth - this.radius &&
       Math.abs(p.y) <= this.halfHeight - this.radius &&
-      !this.obstacles.some((r) => inside(p, r))
+      !this.nearby(p.x, p.y).some((r) => inside(p, r))
     );
   }
   // Screen clicks may land in scenery beyond the map or on a solid prop.
@@ -90,10 +105,50 @@ export class Field {
   }
   // Test the physical wall, without the clearance reserved for walking.
   clearLine(a: Point, b: Point) {
-    return !this.obstacles.some((r) => crosses(a, b, r, this.radius));
+    return this.visible(a, b, this.radius);
   }
-  private visible(a: Point, b: Point) {
-    return !this.obstacles.some((r) => crosses(a, b, r));
+  private visible(a: Point, b: Point, inset = 0) {
+    const dx = b.x - a.x,
+      dy = b.y - a.y;
+    const x0 = Math.min(0, dx),
+      x1 = Math.max(0, dx),
+      y0 = Math.min(0, dy),
+      y1 = Math.max(0, dy);
+    const candidates =
+      Math.abs(dx) <= 2 && Math.abs(dy) <= 2
+        ? this.nearby(a.x + dx * 0.5, a.y + dy * 0.5)
+        : this.obstacles;
+    for (const r of candidates) {
+      // Most segments are short separation steps. Reject disjoint boxes
+      // before dividing, in the same coordinates as the exact slab test.
+      const x = r.x - a.x,
+        w = r.w * 0.5 - inset - 0.00001;
+      if (x - Math.abs(w) >= x1 || x + Math.abs(w) <= x0) continue;
+      const y = r.y - a.y,
+        h = r.h * 0.5 - inset - 0.00001;
+      if (y - Math.abs(h) >= y1 || y + Math.abs(h) <= y0) continue;
+      // Only intersect the open interior. Grazing a corner is legal.
+      let lo = 0,
+        hi = 1;
+      if (Math.abs(dx) < 1e-8) {
+        if (Math.abs(x) >= w) continue;
+      } else {
+        const l = (x - w) / dx,
+          t = (x + w) / dx;
+        lo = Math.max(lo, Math.min(l, t));
+        hi = Math.min(hi, Math.max(l, t));
+      }
+      if (Math.abs(dy) < 1e-8) {
+        if (Math.abs(y) >= h) continue;
+      } else {
+        const l = (y - h) / dy,
+          t = (y + h) / dy;
+        lo = Math.max(lo, Math.min(l, t));
+        hi = Math.min(hi, Math.max(l, t));
+      }
+      if (lo < hi) return false;
+    }
+    return true;
   }
   // Round geometric detours once. Simulation and overlay consume the same
   // samples. Never round through an explicit queued command destination.
@@ -171,12 +226,22 @@ export class Field {
       if (u < 0) return [];
       if (u === 1) break;
       done.add(u);
+      // Only corners are fixed for the lifetime of this Field. Reuse each
+      // directed test exactly as evaluated, even on grazing paths. Allocate
+      // on first expansion and cap the full graph at 4 MiB.
+      const row =
+        u >= 2 && nodes.length <= 2048
+          ? (this.edges[u] ??= new Uint8Array(nodes.length))
+          : undefined;
       for (let i = 1; i < nodes.length; i++) {
         const alt = cost[u] + distance(nodes[u], nodes[i]);
-        if (alt < cost[i] && this.visible(nodes[u], nodes[i])) {
-          cost[i] = alt;
-          from[i] = u;
-        }
+        if (!(alt < cost[i])) continue;
+        if (row && i >= 2) {
+          row[i] ||= this.visible(nodes[u], nodes[i]) ? 1 : 2;
+          if (row[i] === 2) continue;
+        } else if (!this.visible(nodes[u], nodes[i])) continue;
+        cost[i] = alt;
+        from[i] = u;
       }
     }
     const path: Point[] = [];
