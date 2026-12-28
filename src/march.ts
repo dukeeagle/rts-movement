@@ -85,7 +85,11 @@ function ranks(field: Field, { units, at, form = "block" }: MarchOrder) {
   const front = (a: Point, b: Point) =>
     (b.x - a.x) * dx + (b.y - a.y) * dy || (a.y - b.y) * dx - (a.x - b.x) * dy;
   const pairs = preview
-    .map((u, i) => ({ unit: units[i], slot: u.path.at(-1)! }))
+    .map((u, i) => {
+      // Keep the assigned slot. The reservation supplies its own timing.
+      const { x, y, destination } = u.path.at(-1)!;
+      return { unit: units[i], slot: { x, y, destination } };
+    })
     .sort((a, b) => front(a.slot, b.slot));
   return {
     units: [...units].sort((a, b) => front(a, b) || a.id - b.id),
@@ -273,6 +277,7 @@ function reserve(
       }
       tracks.push(track);
       if (track.departure) path[0].waitTicks = track.departure;
+      path.at(-1)!.march = "reserved";
       paths.set(unit, path);
       occupancy.set(unit, goal);
     }

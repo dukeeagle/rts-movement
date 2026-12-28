@@ -10,6 +10,8 @@ export type Agent = Point & {
     destination?: Point;
     pace?: number;
     waitTicks?: number;
+    /** Group reservations own the pace and clearance of their entire leg. */
+    march?: "ready" | "queued" | "reserved";
     /** Pace for a tight turn when contacts are enabled. */
     contactPace?: number;
     /** End of a generated route, independent of player waypoint semantics. */
@@ -835,6 +837,9 @@ export class Field {
   private makeRoom(a: Agent, step: Motion, steps: Motion[]) {
     const goal = step.order;
     if (!step.goal || !goal?.destination || this.obstacles.length < 2) return;
+    // A reserved trajectory already clears every other file at this tick.
+    // Even a small sidestep can put it in the next file's lane.
+    if (goal.march === "reserved") return;
     const d = 2 * this.radius;
     const distanceLeft = distance(step, goal);
     if (distanceLeft < d) return;
