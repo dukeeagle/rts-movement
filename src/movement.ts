@@ -15,13 +15,13 @@ export const inside = (p: Point, r: Rect) =>
 const clamp = (x: number, h: number) => Math.max(-h, Math.min(h, x));
 
 // Intersect the open interior. Grazing a corner is legal.
-function crosses(a: Point, b: Point, r: Rect) {
+function crosses(a: Point, b: Point, r: Rect, inset = 0) {
   let lo = 0,
     hi = 1;
   for (const axis of ["x", "y"] as const) {
     const d = b[axis] - a[axis],
       u = r[axis] - a[axis],
-      h = (axis === "x" ? r.w : r.h) * 0.5 - 0.00001;
+      h = (axis === "x" ? r.w : r.h) * 0.5 - inset - 0.00001;
     if (Math.abs(d) < 1e-8) {
       if (Math.abs(u) >= h) return false;
       continue;
@@ -63,6 +63,10 @@ export class Field {
       Math.abs(p.y) <= this.halfHeight - this.radius &&
       !this.obstacles.some((r) => inside(p, r))
     );
+  }
+  // Test the physical wall, without the clearance reserved for walking.
+  clearLine(a: Point, b: Point) {
+    return !this.obstacles.some((r) => crosses(a, b, r, this.radius));
   }
   private visible(a: Point, b: Point) {
     return !this.obstacles.some((r) => crosses(a, b, r));

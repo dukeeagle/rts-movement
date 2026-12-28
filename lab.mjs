@@ -78,6 +78,9 @@ console.log(
 
 // Sample the actual travelled segments, including the seams into the curve.
 const maze = new Field(14, 14, [{ x: 0, y: 0, w: 3, h: 4 }]);
+assert(!maze.clearLine({ x: -5, y: 0 }, { x: 5, y: 0 }));
+assert(maze.clearLine({ x: -5, y: 2.1 }, { x: 5, y: 2.1 }));
+assert(!maze.valid({ x: 0, y: 2.1 }));
 const scout = { x: -6, y: 0, speed: 4, heading: 0, id: 1, path: [] };
 assert(maze.order([scout], { x: 6, y: 0 }, "block"));
 assert(scout.path.length > 3);

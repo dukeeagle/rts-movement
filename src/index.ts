@@ -103,7 +103,7 @@ type Modifiers = { shift?: boolean; ctrl?: boolean };
 export class RTSController {
   selected = new Set<number>();
   groups = new Map<number, number[]>();
-  mode: "normal" | "build" | "place" = "normal";
+  mode: "normal" | "build" | "place" | "target" = "normal";
   private lastGroup = -1;
   private lastTime = -Infinity;
   constructor(
