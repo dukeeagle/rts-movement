@@ -23,7 +23,17 @@ const cell = (value: number, half: number, count: number) =>
     Math.min(count - 1, Math.floor((value / half + 1) * (count / 2))),
   );
 
+// Budget and cost are in units of unconstrained travel at this leg's pace.
+// Spend the entire budget or reach the waypoint and return its actual cost.
+export type Travel = (
+  from: Point,
+  to: Point,
+  length: number,
+  budget: number,
+) => { distance: number; cost: number };
+
 export class Field {
+  declare travel?: Travel;
   readonly obstacles: Rect[];
   private corners: Point[] = [];
   private divisions = 0;
@@ -434,18 +444,35 @@ export class Field {
           length: a.path.length,
         }))
       : null;
+    // Bound collision corrections by terrain-adjusted travel too. The ordinary
+    // solver keeps its original movement budget when no surface rules apply.
+    const rule = this.travel;
+    const limits = rule ? new Map<Agent, number>() : undefined;
     for (const a of agents) {
       let remaining = dt;
       while (remaining > 0 && a.path.length && a.speed > 0) {
         const b = a.path[0],
           speed = Math.min(a.speed, b.pace ?? a.speed),
-          travel = speed * remaining,
+          budget = speed * remaining,
           d = distance(a, b);
+        let travel = budget,
+          cost = d;
+        if (rule && limits && d > 0 && budget > 0) {
+          const result = rule(a, b, d, budget);
+          travel = result.distance;
+          cost = result.cost;
+          if (
+            !(travel > 0 && travel <= d && cost > 0 && cost <= budget) ||
+            (travel < d && cost !== budget)
+          )
+            throw RangeError("Invalid travel budget");
+          limits.set(a, (limits.get(a) ?? a.speed * dt) + (travel - cost));
+        }
         if (d > 0.01) a.heading = bearing(b.x - a.x, b.y - a.y);
         if (d <= travel) {
           a.x = b.x;
           a.y = b.y;
-          remaining -= d / speed;
+          remaining -= cost / speed;
           a.path.shift();
         } else {
           a.x += ((b.x - a.x) * travel) / d;
@@ -508,7 +535,7 @@ export class Field {
               }
               const factor = Math.min(
                 1,
-                (u.speed * dt) / (length2D(dx, dy) || 1),
+                (limits?.get(u) ?? u.speed * dt) / (length2D(dx, dy) || 1),
               );
               const p = { x: start.x + dx * factor, y: start.y + dy * factor };
               if (
@@ -530,7 +557,7 @@ export class Field {
         if (
           s.goal &&
           s.length > a.path.length &&
-          distance(a, s.goal) > a.speed * dt + 0.001
+          distance(a, s.goal) > (limits?.get(a) ?? a.speed * dt) + 0.001
         )
           a.path.unshift(s.goal);
       }
@@ -555,7 +582,10 @@ export class Field {
           const s = unit === a ? 1 : -1,
             p = { x: unit.x + s * dx, y: unit.y + s * dy };
           const start = starts[s === 1 ? i : j];
-          if (unit.path.length && distance(start, p) > unit.speed * dt * 0.8)
+          if (
+            unit.path.length &&
+            distance(start, p) > (limits?.get(unit) ?? unit.speed * dt) * 0.8
+          )
             continue;
           if (
             this.valid(p) &&

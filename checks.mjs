@@ -345,6 +345,35 @@ export function movementChecks(api, check) {
     },
   );
   check(
+    "travelBudget",
+    "Routing",
+    "Carry terrain costs across paced waypoints in one step",
+    () => {
+      const field = new Field(6, 6, []);
+      const unit = {
+        id: 1, x: 0, y: 0, heading: 0, speed: 4,
+        path: [{ x: 0.5, y: 0, pace: 2 }, { x: 0.5, y: 4 }],
+      };
+      field.travel = (a, b, length, budget) => {
+        const factor = a.x === b.x ? 1 : 2;
+        const cost = Math.min(length * factor, budget);
+        return { distance: cost / factor, cost };
+      };
+      field.step([unit], 1);
+      assert.deepEqual([unit.x, unit.y, unit.path.length], [0.5, 2, 1]);
+      for (const bad of [
+        { distance: 2, cost: 0 },
+        { distance: 1, cost: 1 },
+        { distance: 3, cost: 4 },
+        { distance: NaN, cost: 4 },
+        { distance: 2, cost: Infinity },
+      ]) {
+        field.travel = () => bad;
+        assert.throws(() => field.step([unit], 1), /Invalid travel budget/);
+      }
+    },
+  );
+  check(
     "sight",
     "Routing",
     "Separate line of sight from walking clearance",
