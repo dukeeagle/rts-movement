@@ -1,0 +1,439 @@
+import assert from "node:assert/strict";
+import { rooms, spawn } from "./demo/rooms.js";
+
+// CI runs the built package. The dashboard runs these same assertions directly
+// against the current sources, including in a checkout without a dist folder.
+export function movementChecks(api, check) {
+  const {
+    Field,
+    inside,
+    bearing,
+    sine,
+    cosine,
+    Camera,
+    RTSController,
+    chord,
+    definitiveBindings,
+  } = api;
+  const training = {
+    "Move the squad": ["squad", "Move a mixed squad to a single goal"],
+    "Clear the gate": ["gate", "Route a squad through the narrow gate"],
+    "Separate the forces": [
+      "splitForces",
+      "Route two unit types to separate goals",
+    ],
+  };
+  for (const room of rooms) {
+    const [id, name] = training[room.name];
+    check(id, "Routing", name, () => {
+      const f = new Field(17, 14, room.walls),
+        units = spawn(room.n);
+      for (const z of room.goals)
+        assert(
+          f.order(
+            units.filter((a) => !z.type || a.type === z.type),
+            z,
+            "block",
+          ),
+        );
+      let i = 0;
+      for (; i < 1800 && units.some((a) => a.path.length); i++) {
+        f.step(units, 1 / 60);
+        assert(units.every((a) => f.valid(a)));
+      }
+      const missed = units.filter(
+        (a) =>
+          !room.goals.some(
+            (z) => (!z.type || z.type === a.type) && inside(a, z),
+          ),
+      );
+
+      assert.equal(
+        missed.length,
+        0,
+        "Missed goal IDs: " + missed.map((a) => a.id).join(", "),
+      );
+      assert(i < 1800, "Training room timed out");
+      return room.n + " units reached their goals in " + i + " ticks";
+    });
+  }
+  function controller() {
+    const actors = [
+      { id: 31, role: "worker", x: 0, y: 0 },
+      { id: 19, role: "base", x: 0.5, y: 0 },
+      { id: 7, role: "unit", x: 1, y: 0 },
+      { id: 9, role: "unit", x: 0, y: 1 },
+    ];
+    const camera = new Camera(800, 600);
+    const orders = [];
+    const c = new RTSController(
+      camera,
+      () => actors,
+      (o) => orders.push(o),
+    );
+
+    return { actors, camera, orders, c };
+  }
+  const start = { x: 400, y: 276 },
+    end = { x: 448, y: 300 };
+
+  check(
+    "box",
+    "Selection",
+    "Include box edges in either drag direction",
+    () => {
+      const { c, orders } = controller();
+      c.box(start, end);
+      assert.deepEqual([...c.selected], [31, 7]);
+      assert.deepEqual(orders, []);
+      c.box(end, start);
+      assert.deepEqual([...c.selected], [31, 7]);
+      c.box(start, { x: 447, y: 300 });
+      assert.deepEqual([...c.selected], [31]);
+    },
+  );
+  check(
+    "dispatch",
+    "Orders",
+    "Queue a second move after toggling one actor",
+    () => {
+      const { c, orders } = controller();
+      c.box(start, end);
+      c.right({ x: 496, y: 300 });
+      c.click({ x: 400, y: 300 }, 31, true);
+      c.right({ x: 496, y: 252 }, true);
+      assert.deepEqual(orders, [
+        { kind: "move", ids: [31, 7], at: { x: 1, y: 1 }, queue: false },
+        { kind: "move", ids: [7], at: { x: 2, y: 0 }, queue: true },
+      ]);
+    },
+  );
+  check(
+    "preview",
+    "Selection",
+    "Keep drag previews and additive selection aligned after panning",
+    () => {
+      const { actors, camera, c } = controller();
+      c.select([actors[0]]);
+      const anchor = camera.world(start);
+      camera.drag(-80, 0);
+      const shifted = camera.screen(anchor);
+      const released = { x: 368, y: 300 };
+      assert.deepEqual(
+        c.inBox(shifted, released).map((u) => u.id),
+        [31, 7],
+      );
+      assert.deepEqual([...c.selected], [31]);
+      actors[2].selectionBounds = { halfWidth: 8, height: 38 };
+      const top = { x: 371, y: 244 },
+        bottom = { x: 373, y: 255 };
+      const view = c.selectionView(bottom, top, true);
+      assert.deepEqual([...view.selected], [31]);
+      assert.deepEqual([...view.preview], [7]);
+      c.box(bottom, top, true);
+      assert.deepEqual([...c.selected], [31, 7]);
+      c.select([actors[0]]);
+      c.box(shifted, released, true);
+      assert.deepEqual([...c.selected], [31, 7]);
+    },
+  );
+  check(
+    "type",
+    "Selection",
+    "Limit type selection to matching roles in view",
+    () => {
+      const { actors, c } = controller();
+      actors[2].type = actors[3].type = actors[0].type = "rider";
+      actors.push(
+        { ...actors[2], id: 12, x: 20 },
+        { ...actors[2], id: 8, type: "runner" },
+      );
+      c.selectType(7);
+      assert.deepEqual([...c.selected], [7, 9]);
+    },
+  );
+  check(
+    "landmarks",
+    "Camera",
+    "Project four known screen landmarks and recover their world coordinates",
+    () => {
+      const { actors, camera } = controller();
+      const points = [
+        [400, 300],
+        [424, 288],
+        [448, 276],
+        [448, 324],
+      ];
+      for (const [i, { x, y }] of actors.entries()) {
+        const pixel = { x: points[i][0], y: points[i][1] };
+        assert.deepEqual(camera.screen({ x, y }), pixel);
+        assert.deepEqual(camera.world(pixel), { x, y });
+      }
+    },
+  );
+  check(
+    "scroll",
+    "Camera",
+    "Keep horizontal speed while scrolling diagonally",
+    () => {
+      for (const steps of [1, 30]) {
+        const cam = new Camera(800, 600);
+        const mark = { x: 0, y: 0 };
+        for (const [x, y] of [
+          [1, 0],
+          [1, 1],
+          [0, 0],
+        ]) {
+          const before = cam.screen(mark);
+          for (let i = 0; i < steps; i++) cam.scroll(x, y, 0.5 / steps);
+          const after = cam.screen(mark);
+          assert(Math.abs(before.x - after.x - x * 705) < 1e-8);
+          assert(Math.abs(before.y - after.y - y * 705) < 1e-8);
+        }
+      }
+    },
+  );
+  check(
+    "wheel",
+    "Camera",
+    "Hold the pointer anchor through zoom reversals and clamps",
+    () => {
+      const cam = new Camera(800, 600, 3, -2, 1);
+      const anchor = { x: 200, y: 150 };
+      const mark = cam.world(anchor);
+      let drift = 0;
+      for (const [delta, zoom] of [
+        [-120, Math.exp(0.12)],
+        [120, 1],
+        [-5000, 2],
+        [5000, 0.5],
+      ]) {
+        cam.wheel(anchor, delta, 0.5, 2);
+        assert(Math.abs(cam.zoom - zoom) < 1e-8);
+        const p = cam.screen(mark);
+        drift = Math.max(drift, Math.hypot(p.x - anchor.x, p.y - anchor.y));
+      }
+      assert(drift < 1e-6);
+      return "Maximum anchor drift " + drift.toPrecision(3) + " CSS pixels";
+    },
+  );
+  check(
+    "bindings",
+    "Hotkeys",
+    "Resolve each local shortcut to a unique action",
+    () => {
+      const byCode = new Map(definitiveBindings.map((b) => [b.code, b.id]));
+      assert.equal(new Set(byCode.values()).size, 106);
+      assert.equal(definitiveBindings.length, 106);
+      assert.equal(
+        byCode.get(chord({ code: "Digit1", ctrlKey: true, altKey: true })),
+        "save11",
+      );
+      assert.equal(
+        byCode.get(
+          chord({ code: "F10", ctrlKey: true, altKey: true, shiftKey: true }),
+        ),
+        "focus20",
+      );
+      assert.equal(
+        byCode.get(chord({ code: "Comma", shiftKey: true })),
+        "idleAll",
+      );
+      assert.equal(chord({ code: "KeyG", metaKey: true }), "");
+      return byCode.size + " distinct local action and chord pairs";
+    },
+  );
+  check(
+    "groups",
+    "Hotkeys",
+    "Append, recall and center a group across the double-tap boundary",
+    () => {
+      for (const interval of [299, 300, 301]) {
+        const { c, actors, camera } = controller();
+        c.select([actors[0]]);
+        c.groupAction("save1", 0);
+        c.select([actors[2]]);
+        c.groupAction("append1", 10);
+        assert.deepEqual([...c.selected], [7]);
+        c.select([]);
+        c.groupAction("recall1", 20);
+        assert.deepEqual([...c.selected], [31, 7]);
+        c.groupAction("recall1", 20 + interval);
+        assert.equal(camera.x, interval < 300 ? 0.5 : 0);
+        actors.shift();
+        c.groupAction("recall1", 1000);
+        assert.deepEqual([...c.selected], [7]);
+      }
+    },
+  );
+  check(
+    "context",
+    "Orders",
+    "Dispatch training or placement according to selection and mode",
+    () => {
+      const { c, actors, orders } = controller();
+      c.select([actors[1]]);
+      c.key("Q", 0);
+      c.select([actors[0]]);
+      c.key("Q", 1);
+      c.key("Q", 2);
+      c.click({ x: 400, y: 300 }, null, true);
+      assert.equal(c.mode, "place");
+      c.key("Escape", 3);
+      assert.equal(c.mode, "build");
+      c.right(end);
+      assert.equal(c.mode, "normal");
+      assert.deepEqual(orders, [
+        { kind: "train", ids: [19], queue: false },
+        { kind: "build", ids: [31], queue: true, at: { x: 0, y: 0 } },
+      ]);
+    },
+  );
+  check(
+    "ranks",
+    "Formations",
+    "Assign distinct block, line, staggered and split ranks",
+    () => {
+      const field = new Field(17, 14, []);
+      const layouts = [];
+      for (const form of ["block", "line", "staggered", "split"]) {
+        const squad = spawn(16);
+        assert(field.order(squad, { x: 5, y: 0 }, form));
+        const points = squad.map((a) => a.path.at(-1));
+        assert.equal(
+          new Set(points.map((p) => p.x + "," + p.y)).size,
+          squad.length,
+        );
+        const rows = new Set(points.map((p) => p.y));
+        assert.equal(rows.size, form === "line" ? 8 : 4);
+        layouts.push(points.map(({ x, y }) => [x, y]));
+      }
+      assert.equal(
+        new Set(layouts.map((points) => JSON.stringify(points))).size,
+        4,
+      );
+    },
+  );
+  check(
+    "pace",
+    "Formations",
+    "Synchronize two speeds on unobstructed lanes",
+    () => {
+      const field = new Field(17, 14, []);
+      const squad = spawn(2);
+      // Isolate route pacing from soft separation when ranks cross.
+      squad[0].x = squad[1].x = -6;
+      squad[0].y = -1;
+      squad[1].y = 1;
+      assert.equal(new Set(squad.map((a) => a.speed)).size, 2);
+      assert(field.order(squad, { x: 5, y: 0 }, "block"));
+      const arrived = [];
+      for (
+        let tick = 1;
+        tick <= 600 && squad.some((a) => a.path.length);
+        tick++
+      ) {
+        field.step(squad, 1 / 60);
+        for (const a of squad)
+          if (!a.path.length && arrived[a.id - 1] === undefined)
+            arrived[a.id - 1] = tick;
+      }
+      const spread = Math.max(...arrived) - Math.min(...arrived);
+      assert.equal(arrived.filter(Boolean).length, squad.length);
+      assert(spread <= 1);
+      return "Arrival ticks " + arrived.join(" and ");
+    },
+  );
+  check(
+    "sight",
+    "Routing",
+    "Separate line of sight from walking clearance",
+    () => {
+      const maze = new Field(14, 14, [{ x: 0, y: 0, w: 3, h: 4 }]);
+      assert(!maze.clearLine({ x: -5, y: 0 }, { x: 5, y: 0 }));
+      assert(maze.clearLine({ x: -5, y: 2.1 }, { x: 5, y: 2.1 }));
+      assert(!maze.valid({ x: 0, y: 2.1 }));
+    },
+  );
+  check(
+    "waypoints",
+    "Routing",
+    "Keep queued stops through a curved detour and a rejected order",
+    () => {
+      const maze = new Field(14, 14, [{ x: 0, y: 0, w: 3, h: 4 }]);
+      const scout = { x: -6, y: 0, speed: 4, heading: 0, id: 1, path: [] };
+      assert(maze.order([scout], { x: 6, y: 0 }, "block"));
+      assert(scout.path.length > 3);
+      assert(maze.order([scout], { x: 6, y: 6 }, "block", true));
+      const queued = JSON.parse(JSON.stringify(scout.path));
+      assert.deepEqual(
+        queued.flatMap((p) => p.destination ?? []),
+        [
+          { x: 6, y: 0 },
+          { x: 6, y: 6 },
+        ],
+      );
+      assert.equal(maze.order([scout], { x: 0, y: 0 }, "block"), false);
+      assert.deepEqual(scout.path, queued);
+      let reached = false;
+      for (let tick = 0; tick < 600 && scout.path.length; tick++) {
+        maze.step([scout], 1 / 60);
+        assert(maze.valid(scout));
+        if (Math.hypot(scout.x - 6, scout.y) < 0.07) reached = true;
+      }
+      assert(reached);
+      assert.deepEqual([scout.x, scout.y, scout.path], [6, 6, []]);
+    },
+  );
+  check(
+    "passing",
+    "Routing",
+    "Maintain separation and speed limits in head-on traffic",
+    () => {
+      const lane = new Field(5, 5, []);
+      const passers = [-1, 1].map((x, id) => ({
+        id,
+        x,
+        y: 0,
+        heading: 0,
+        speed: 2,
+        path: [{ x: -x, y: 0 }],
+      }));
+      for (let tick = 0; tick < 160; tick++) {
+        const old = structuredClone(passers);
+        lane.step(passers, 1 / 60, true);
+        const [a, b] = passers;
+        assert(Math.hypot(a.x - b.x, a.y - b.y) >= 0.49);
+        for (const u of passers)
+          assert(
+            Math.hypot(u.x - old[u.id].x, u.y - old[u.id].y) <=
+              u.speed / 60 + 1e-8,
+          );
+      }
+      assert.deepEqual(
+        passers.map((u) => u.x),
+        [1, -1],
+      );
+    },
+  );
+  check(
+    "angles",
+    "Geometry",
+    "Check simulation bearings and trigonometry against reference angles",
+    () => {
+      let count = 0;
+      // Exact replay agreement can still hide a shared geometry error.
+      for (let i = -8192; i <= 8192; i++) {
+        count++;
+        const angle = (i * Math.PI) / 1024;
+        assert(Math.abs(sine(angle) - Math.sin(angle)) < 1e-14);
+        assert(Math.abs(cosine(angle) - Math.cos(angle)) < 1e-14);
+        const x = Math.cos(angle),
+          y = Math.sin(angle);
+        assert(Math.abs(bearing(y, x) - Math.atan2(y, x)) < 1e-14);
+      }
+
+      return count.toLocaleString("en-US") + " angles within 1e-14";
+    },
+  );
+}

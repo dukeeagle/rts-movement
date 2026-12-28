@@ -19,7 +19,8 @@
   ],
   "scripts": {
     "build": "tsc --strict --target es2022 --module nodenext --declaration --outDir dist src/index.ts && bun demo/build.mjs",
-    "check": "bun lab.mjs"
+    "check": "bun lab.mjs",
+    "parity": "bun parity.mjs"
   },
   "devDependencies": {
     "three": "0.186.1",

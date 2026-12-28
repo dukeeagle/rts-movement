@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import assert from "node:assert/strict";
-import { definitiveBindings } from "./dist/index.js";
+import { definitiveBindings } from "./src/hotkeys.ts";
+import { writeReport } from "./report.mjs";
 const defaults = new Map();
 for (const group of Object.values(JSON.parse(readFileSync(0))).flat()) {
   for (const item of group.hotkey_list) {
@@ -54,10 +54,14 @@ for (let i = 1; i <= 20; i++)
     recall: "SELECT",
   }))
     ids[action + i] = prefix + "_GROUP" + i;
+const local = new Map(definitiveBindings.map(({ id, code }) => [id, code]));
 const seen = new Set();
-for (const { id, code } of definitiveBindings) {
-  const d = defaults.get(ids[id]);
-  assert(d, id);
+const total = Object.keys(ids).length;
+let passed = 0;
+for (const [id, action] of Object.entries(ids)) {
+  const code = local.get(id);
+  const d = defaults.get(action);
+  if (!code || seen.has(code) || typeof d?.key !== "string") continue;
   const k =
     names[d.key] ??
     (/^\d$/.test(d.key)
@@ -70,11 +74,14 @@ for (const { id, code } of definitiveBindings) {
     (d.alternate ? "Alt+" : "") +
     (d.shift ? "Shift+" : "") +
     k;
-  assert.equal(code, chord, id);
-  assert(!seen.has(code), id);
+  if (code === chord) passed++;
   seen.add(code);
 }
-console.log(
-  seen.size,
-  "unique bindings match the installed definitive profile",
-);
+const mismatched = total - passed;
+if (process.env.RTS_KEYS_REPORT)
+  writeReport(process.env.RTS_KEYS_REPORT, { passed, mismatched, total });
+if (mismatched) {
+  console.error(mismatched, "of", total, "bindings mismatched or missing");
+  process.exitCode = 1;
+} else
+  console.log(passed, "unique bindings match the installed definitive profile");

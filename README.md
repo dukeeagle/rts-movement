@@ -44,7 +44,13 @@ For close combat, use `field.approach(unit, target, reach, neighbors)` to find a
 
 Already have a simulation? Use `Camera`, `RTSController` and `bindControls` to turn mouse and keyboard input into orders. [The training yard](demo/play.js) shows how to connect them to a renderer.
 
-Run `bun run build` to rebuild the demo and `bun run check` to test all three rooms.
+Run `bun run build` to rebuild the demo and `bun run check` to exercise the built library in all three rooms.
+
+## Movement report
+
+Run `bun run parity` to run the same checks against the current TypeScript sources. It writes `output/parity.json`, or the path in `RTS_REPORT`. Each check records its own outcome. A failure leaves the report available and exits with a nonzero status.
+
+Passing checks cover local behavior. The report lists the remaining [browser experiments](research/PIPELINE.md) and [player trials](research/PLAYTEST.md) as planned. To compare shortcut defaults separately, run `RTS_KEYS_REPORT=output/keys.json bun verify-keys.mjs < /path/to/hotkeys.json`. Only counts go into the shortcut report.
 
 For fixed simulation ticks, saved games and replays, see [rts-base](https://github.com/dukeeagle/rts-base).
 
