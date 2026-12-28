@@ -156,13 +156,30 @@ const trials = [
     "doubleClick",
     "Selection",
     "Test same-type double clicks around 310 ms through the browser",
-    async ({ session, rosterColors, key }) => {
-      // Chromium timestamps the real pointer releases rather than depending
-      // on how long the host takes to deliver the next event.
-      for (const delay of [309, 310, 311]) {
+    async ({ page, session, rosterColors, key }) => {
+      // Browser privacy rounding can turn a 310 ms CDP interval into 309.9.
+      // Score every native pair against the actual releases, then exercise
+      // the exact boundary with a controlled clock on the same input path.
+      for (const delay of [309, 310, 311, "exact"]) {
         await key("Shift+r");
-        const start = Math.floor(Date.now() / 1000);
-        for (const timestamp of [start, start + delay / 1000])
+        const releases = await page.evaluateHandle((exact) => {
+          const times = [];
+          function record(event) {
+            if (exact)
+              Object.defineProperty(event, "timeStamp", {
+                value: times.length ? 1310 : 1000,
+              });
+            times.push(event.timeStamp);
+            if (times.length === 2)
+              window.removeEventListener("pointerup", record, true);
+          }
+          window.addEventListener("pointerup", record, true);
+          return times;
+        }, delay === "exact");
+        // Rounding the epoch down to a whole second can put the releases
+        // before navigation. Chromium clamps such timestamps to zero.
+        const start = Date.now();
+        for (const ms of [start, start + (delay === "exact" ? 310 : delay)])
           for (const type of ["mousePressed", "mouseReleased"])
             await session.send("Input.dispatchMouseEvent", {
               type,
@@ -170,9 +187,15 @@ const trials = [
               y: 367,
               button: "left",
               clickCount: 1,
-              timestamp,
+              timestamp: ms / 1000,
             });
-        await rosterColors(delay < 310 ? ids.slice(30) : [51]);
+        const times = await releases.jsonValue();
+        await releases.dispose();
+        assert.equal(times.length, 2);
+        const elapsed = times[1] - times[0];
+        if (delay === "exact") assert.equal(elapsed, 310);
+        else assert(Math.abs(elapsed - delay) < 0.2, "Delivered " + elapsed + " ms");
+        await rosterColors(elapsed < 310 ? ids.slice(30) : [51]);
       }
       return "309 ms selected 30 riders. 310 and 311 ms selected only unit 51.";
     },
