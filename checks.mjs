@@ -417,6 +417,36 @@ export function movementChecks(api, check) {
     },
   );
   check(
+    "occupied-corner",
+    "Routing",
+    "Detour around a stationary unit in a narrow gap and keep both orders",
+    () => {
+      const field = new Field(6, 6, [
+        { x: 0, y: 0, w: 1.66, h: 1.36 },
+        { x: -1.7, y: -1.37, w: 0.54, h: 0.54 },
+      ]);
+      const mover = {
+        id: 1, x: -1.145, y: -0.688, heading: 0, speed: 3, path: [],
+      };
+      const idle = { ...mover, id: 2, x: -0.854, y: -1.197, path: [] };
+      assert(field.order([mover], { x: 3, y: 1 }));
+      assert(field.order([mover], { x: 3, y: -2 }, "block", true));
+      let reachedFirst = false;
+      for (let tick = 0; tick < 240 && mover.path.length; tick++) {
+        const { x, y } = mover;
+        field.step([mover, idle], 1 / 60, true);
+        assert(field.valid(mover));
+        assert(Math.hypot(mover.x - x, mover.y - y) <= mover.speed / 60 + 1e-8);
+        assert(Math.hypot(mover.x - idle.x, mover.y - idle.y) >= 0.5 - 1e-8);
+        if (Math.hypot(mover.x - 3, mover.y - 1) <= mover.speed / 60)
+          reachedFirst = true;
+      }
+      assert(reachedFirst);
+      assert.deepEqual([mover.x, mover.y, mover.path], [3, -2, []]);
+      assert.deepEqual([idle.x, idle.y], [-0.854, -1.197]);
+    },
+  );
+  check(
     "angles",
     "Geometry",
     "Check simulation bearings and trigonometry against reference angles",

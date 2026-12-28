@@ -377,6 +377,54 @@ export class Field {
     }
     return this.route(a, { x: target.x, y: target.y });
   }
+  // An occupied navigation corner can make a unit oscillate indefinitely.
+  // Replan just this leg of a move order when terrain cuts off both flanks.
+  private detour(u: Agent, start: Point, blocker: Point) {
+    const end = u.path.findIndex((p) => p.destination);
+    if (end <= 0) return false;
+    const goal = u.path[end];
+    const d = this.radius * 2;
+    if (
+      Math.max(Math.abs(goal.x - blocker.x), Math.abs(goal.y - blocker.y)) < d
+    )
+      return false;
+    const x = start.x - blocker.x,
+      y = start.y - blocker.y;
+    const dist = length2D(x, y);
+    if (!dist) return false;
+    for (const side of [-d / dist, d / dist]) {
+      const flank = { x: blocker.x - y * side, y: blocker.y + x * side };
+      if (this.valid(flank) && this.visible(start, flank)) return false;
+    }
+    // A diagonal contact can start inside the conservative square around
+    // the blocker. Step out along its nearest face, away from the blocker.
+    const outside = Math.max(Math.abs(x), Math.abs(y)) >= d;
+    const via = outside
+      ? start
+      : Math.abs(x) > Math.abs(y)
+        ? { x: blocker.x + Math.sign(x) * d, y: start.y }
+        : { x: start.x, y: blocker.y + Math.sign(y) * d };
+    if (!this.valid(via) || !this.visible(start, via)) return false;
+    // Existing obstacles already include walking clearance.
+    const field = new Field(
+      this.halfWidth - this.radius,
+      this.halfHeight - this.radius,
+      [...this.obstacles, { x: blocker.x, y: blocker.y, w: 2 * d, h: 2 * d }],
+      0,
+    );
+    const leg = field.route(via, goal);
+    if (!leg.length) return false;
+    if (!outside) leg.unshift(via);
+    leg.pop(); // Keep the exact endpoint and all queued orders.
+    u.path.splice(
+      0,
+      end,
+      ...leg.map((p) =>
+        goal.pace === undefined ? p : { ...p, pace: goal.pace },
+      ),
+    );
+    return true;
+  }
   step(agents: Agent[], dt: number, contacts = false) {
     const before = contacts
       ? agents.map((a) => ({
@@ -433,6 +481,19 @@ export class Field {
                 dy = u.y - start.y + sign * push * ny;
               // Slide around a stationary blocker instead of running in place.
               if (pass === 0) {
+                const other = k === i ? b : a;
+                if (
+                  !both &&
+                  u.path[0] === start.goal &&
+                  !start.goal.destination &&
+                  distance(start.goal, other) < diameter &&
+                  this.detour(u, start, other)
+                ) {
+                  start.length = u.path.length;
+                  u.x = start.x;
+                  u.y = start.y;
+                  continue;
+                }
                 const cross =
                   sign *
                   (nx * (start.goal.y - start.y) -
