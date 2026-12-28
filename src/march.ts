@@ -22,6 +22,58 @@ function conflict(a: Point, b: Point, other: Sweep, separation: number) {
   return (x + dx * t) ** 2 + (y + dy * t) ** 2 < separation * separation;
 }
 
+// Group consecutive ticks into bounds in each actor's local time. No two
+// sweeps can collide when their blocks stay apart on either axis.
+const stride = 16;
+function bounds(moves: Sweep[]) {
+  const blocks = [];
+  for (let i = 0; i < moves.length; i += stride) {
+    let { x: left, y: top } = moves[i].a;
+    let right = left,
+      bottom = top;
+    for (let j = i; j < i + stride && j < moves.length; j++) {
+      const { x, y } = moves[j].b;
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      top = Math.min(top, y);
+      bottom = Math.max(bottom, y);
+    }
+    blocks.push({ left, right, top, bottom, end: i + stride });
+  }
+  return blocks;
+}
+type Track = {
+  moves: Sweep[];
+  blocks: ReturnType<typeof bounds>;
+  departure: number;
+};
+function intersects(a: Track, b: Track, separation: number) {
+  // Compare only the time when both actors are moving. The two local
+  // block boundaries can fall at different ticks on this common clock.
+  const lag = b.departure - a.departure;
+  const end = Math.min(a.moves.length, b.moves.length + lag);
+  for (let i = Math.max(0, lag); i < end;) {
+    const j = i - lag;
+    const first = a.blocks[Math.floor(i / stride)];
+    const second = b.blocks[Math.floor(j / stride)];
+    const stop = Math.min(end, first.end, second.end + lag);
+    if (
+      first.left - second.right > separation ||
+      second.left - first.right > separation ||
+      first.top - second.bottom > separation ||
+      second.top - first.bottom > separation
+    ) {
+      i = stop;
+      continue;
+    }
+    for (; i < stop; i++) {
+      const move = a.moves[i];
+      if (conflict(move.a, move.b, b.moves[i - lag], separation)) return true;
+    }
+  }
+  return false;
+}
+
 // Visit the front of a formation first and fill its farthest slots first.
 // The incoming actors can then leave the start and reach the rear of the
 // destination without cutting through ranks that have already parked.
@@ -64,11 +116,10 @@ export function scheduleMarch(
     groups.push(group);
   }
   // Each path avoids the starts of all later actors and the occupied final
-  // slots of all earlier actors. Their moving and waiting times vary.
+  // slots of all earlier actors.
   const occupancy = new Map<Agent, Point>(movers.map((u) => [u, u]));
   const paths = new Map<Agent, Agent["path"]>();
-  const timeline: Sweep[][] = [];
-  const waiting: { at: Point; until: number }[] = [];
+  const tracks: Track[] = [];
   const separation = 2 * field.radius + 0.001;
   const body = ({ x, y }: Point) => ({
     x,
@@ -124,52 +175,47 @@ export function scheduleMarch(
         if (!ground.clearLine(a, b) || !ground.valid(b)) return false;
         moves.push({ a, b });
       }
-      // A later route can start earlier or arrive first. Don't park until
-      // the last moving reservation across this slot has cleared.
-      let departure = 0;
-      for (let t = timeline.length - 1; t >= moves.length; t--) {
-        if (
-          timeline[t].some((other) => conflict(goal, goal, other, separation))
-        ) {
-          departure = t + 1 - moves.length;
+      // Check each prior actor at rest, then check concurrent movement.
+      const track = { moves, blocks: bounds(moves), departure: 0 };
+      for (const prior of tracks) {
+        // This slot must stay clear after we park.
+        const earliest = Math.max(
+          0,
+          track.departure + moves.length - prior.departure,
+        );
+        for (let i = prior.moves.length - 1; i >= earliest; i--) {
+          if (!conflict(goal, goal, prior.moves[i], separation)) continue;
+          track.departure = prior.departure + i + 1 - moves.length;
           break;
         }
-      }
-      // A prior actor may still be waiting at its start. Store that interval
-      // just once and delay our first crossing until the actor can leave.
-      for (const { at, until } of waiting) {
+        // Cross their start only once they are free to leave.
+        const at = prior.moves[0].a;
         const spot = { a: at, b: at };
-        for (let i = 0; i + departure < until && i < moves.length; i++) {
+        for (
+          let i = 0;
+          i + track.departure < prior.departure && i < moves.length;
+          i++
+        ) {
           if (!conflict(moves[i].a, moves[i].b, spot, separation)) continue;
-          departure = until - i;
+          track.departure = prior.departure - i;
           break;
         }
       }
-      // Try the last bottleneck first on each retry. One tick later, the
-      // same reservation meets the preceding step of this path. Still check
-      // every sweep before accepting a departure.
+      // Recheck the last conflicting actor first on each retry.
       let hint = 0;
-      search: for (; ; departure++) {
-        if (departure + moves.length > maxTicks) return false;
-        for (let j = 0; j < moves.length; j++) {
-          const i = (hint + j) % moves.length;
-          const reserved = timeline[departure + i];
-          if (!reserved) continue;
-          const { a, b } = moves[i];
-          for (const other of reserved)
-            if (conflict(a, b, other, separation)) {
-              hint = Math.max(i - 1, 0);
-              continue search;
-            }
+      search: for (; ; track.departure++) {
+        if (track.departure + moves.length > maxTicks) return false;
+        for (let j = 0; j < tracks.length; j++) {
+          const i = (hint + j) % tracks.length;
+          if (intersects(track, tracks[i], separation)) {
+            hint = i;
+            continue search;
+          }
         }
         break;
       }
-      if (departure) {
-        path[0].waitTicks = departure;
-        waiting.push({ at: unit, until: departure });
-      }
-      for (let i = 0; i < moves.length; i++)
-        (timeline[departure + i] ??= []).push(moves[i]);
+      tracks.push(track);
+      if (track.departure) path[0].waitTicks = track.departure;
       paths.set(unit, path);
       occupancy.set(unit, goal);
     }
