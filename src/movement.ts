@@ -15,6 +15,15 @@ export const inside = (p: Point, r: Rect) =>
   Math.abs(p.x - r.x) < r.w / 2 && Math.abs(p.y - r.y) < r.h / 2;
 const clamp = (x: number, h: number) => Math.max(-h, Math.min(h, x));
 
+// Keep the nearest face outside the box even when subtraction rounds
+// inward, e.g. (center + 0.5) - center with center = 0.69 - 0.3.
+function outside(center: number, offset: number, clearance: number) {
+  const sign = offset < 0 ? -1 : 1;
+  const face = center + sign * clearance;
+  if (Math.abs(face - center) >= clearance) return face;
+  return face + sign * Number.EPSILON * Math.max(1, Math.abs(face));
+}
+
 // Keep a tile of overlap around every cell. A segment up to two tiles
 // long on each axis then needs only the cell containing its midpoint.
 const cell = (value: number, half: number, count: number) =>
@@ -413,6 +422,8 @@ export class Field {
   // Opposing routes can share intermediate samples in a narrow passage.
   // Skip occupied samples only when the next one is directly reachable.
   private pass(u: Agent, start: Point, other: Agent) {
+    const towards = other.path[0];
+    if (towards.destination && distance(towards, other) >= this.radius) return;
     const goal = u.path.find((p) => p.destination);
     const incoming = other.path.find((p) => p.destination);
     if (!goal || !incoming) return;
@@ -421,20 +432,28 @@ export class Field {
         (goal.y - start.y) * (incoming.y - other.y) <
       0;
     if (!opposite) {
-      // Two units can crowd the same bend and turn toward each other.
-      // Once one has crossed the sample along the outgoing tangent, let
-      // it move on. Waiting for the next sample to be closer can deadlock
-      // both units between the two samples.
+      // Two neighbors can crowd the same turn and steer into one another.
       const [corner, next] = u.path;
-      const towards = other.path[0];
       if (
         distance(start, corner) >= this.radius ||
         distance(towards, u) >= 2 * this.radius ||
-        (corner.x - start.x) * (next.x - corner.x) +
-          (corner.y - start.y) * (next.y - corner.y) > 0 ||
         (corner.x - start.x) * (towards.x - other.x) +
           (corner.y - start.y) * (towards.y - other.y) >=
           0
+      )
+        return;
+
+      // Normally the unit must cross the outgoing tangent before advancing.
+      // A tight bend can fit underfoot even after this step's displacement.
+      // A neighbor settling into its slot can also cover both samples.
+      const ahead =
+        (corner.x - start.x) * (next.x - corner.x) +
+          (corner.y - start.y) * (next.y - corner.y) >
+        0;
+      if (
+        ahead &&
+        distance(start, next) + distance(start, u) >= this.radius &&
+        (!towards.destination || distance(next, other) >= 2 * this.radius)
       )
         return;
     }
@@ -446,6 +465,88 @@ export class Field {
     )
       u.path.shift();
   }
+  // Keep the final approach open when two neighbors are already in place.
+  // A teammate arriving at a common formation can occupy the second slot
+  // if we are both touching it and the slot itself is still clear.
+  private slotBlockers(
+    start: Point,
+    goal: Agent["path"][number],
+    agents: Agent[],
+    direct: boolean,
+  ) {
+    const d = this.radius * 2;
+    const remaining = distance(start, goal);
+    const parked: Point[] = agents.filter(
+      (a) => !a.path.length && distance(start, a) < remaining + d,
+    );
+    if (!direct) return parked;
+    const blocking = parked.filter(
+      (p) => distance(start, p) < 1.5 * d && distance(goal, p) < remaining,
+    ).length;
+    if (blocking >= 2) return parked;
+    const center = goal.destination;
+    if (!blocking || !center) return null;
+    for (const a of agents) {
+      const slot = a.path[0];
+      if (
+        slot?.destination &&
+        slot.destination.x === center.x &&
+        slot.destination.y === center.y &&
+        distance(start, a) < d &&
+        distance(a, slot) < d &&
+        distance(start, slot) < d &&
+        distance(goal, slot) < Math.min(2 * d, remaining) &&
+        parked.every((p) => distance(p, slot) >= d)
+      )
+        return [...parked, slot];
+    }
+    return null;
+  }
+
+  private leaveContact(start: Point, obstacles: Point[], field: Field) {
+    // A diagonal contact can start inside a square clearance box.
+    const d = this.radius * 2;
+    let via = start;
+    for (const p of obstacles) {
+      const x = via.x - p.x,
+        y = via.y - p.y;
+      if (Math.max(Math.abs(x), Math.abs(y)) >= d) continue;
+      via =
+        Math.abs(x) > Math.abs(y)
+          ? { x: outside(p.x, x, d), y: via.y }
+          : { x: via.x, y: outside(p.y, y, d) };
+    }
+    if (!this.visible(start, via)) return null;
+    if (field.valid(via)) return via;
+    // One face may land inside another box. Try nearby exposed faces
+    // and their intersections, keeping the shortest clear exit.
+    const xs = [start.x],
+      ys = [start.y];
+    for (const p of obstacles) {
+      const x = start.x - p.x,
+        y = start.y - p.y;
+      if (Math.max(Math.abs(x), Math.abs(y)) >= 2 * d) continue;
+      xs.push(outside(p.x, x, d));
+      ys.push(outside(p.y, y, d));
+    }
+    let best: Point | null = null,
+      nearest = d;
+    for (const x of xs)
+      for (const y of ys) {
+        const point = { x, y };
+        const dist = distance(start, point);
+        if (
+          dist < nearest &&
+          field.valid(point) &&
+          this.visible(start, point)
+        ) {
+          nearest = dist;
+          best = point;
+        }
+      }
+    return best;
+  }
+
   // An occupied navigation corner can make a unit oscillate indefinitely.
   // Replan just this leg of a move order when terrain cuts off both flanks
   // or parked neighbors close the approach to an assigned slot.
@@ -458,19 +559,15 @@ export class Field {
       Math.max(Math.abs(goal.x - blocker.x), Math.abs(goal.y - blocker.y)) < d
     )
       return false;
-    let obstacles = [blocker];
-    if (end === 0) {
-      const remaining = distance(start, goal);
-      if (remaining <= d || remaining >= 3 * d) return false;
-      obstacles = agents.filter(
-        (v) => !v.path.length && distance(start, v) < remaining + d,
-      );
-      if (
-        obstacles.filter(
-          (v) => distance(start, v) < d * 1.5 && distance(goal, v) < remaining,
-        ).length < 2
-      )
-        return false;
+    let obstacles: Point[] = [blocker];
+    const remaining = distance(start, goal);
+    const near = remaining > d && remaining < 3 * d;
+    if (end === 0 && !near) return false;
+    // A neighbor can park on a previously clear bend during the approach.
+    if (near && (end === 0 || distance(start, u.path[0]) < d)) {
+      const cluster = this.slotBlockers(start, goal, agents, end === 0);
+      if (!cluster) return false;
+      obstacles = cluster;
     } else {
       const x = start.x - blocker.x,
         y = start.y - blocker.y;
@@ -481,19 +578,6 @@ export class Field {
         if (this.valid(flank) && this.visible(start, flank)) return false;
       }
     }
-    // A diagonal contact can start inside a conservative square. Step out
-    // along its nearest face before routing around the group.
-    let via = start;
-    for (const p of obstacles) {
-      const x = via.x - p.x,
-        y = via.y - p.y;
-      if (Math.max(Math.abs(x), Math.abs(y)) >= d) continue;
-      via =
-        Math.abs(x) > Math.abs(y)
-          ? { x: p.x + Math.sign(x) * d, y: via.y }
-          : { x: via.x, y: p.y + Math.sign(y) * d };
-    }
-    if (!this.visible(start, via)) return false;
     // Existing obstacles already include walking clearance.
     const field = new Field(
       this.halfWidth - this.radius,
@@ -504,7 +588,8 @@ export class Field {
       ],
       0,
     );
-    if (!field.valid(via)) return false;
+    const via = this.leaveContact(start, obstacles, field);
+    if (!via) return false;
     const leg = field.route(via, goal);
     if (!leg.length) return false;
     if (via !== start) leg.unshift(via);
@@ -601,12 +686,7 @@ export class Field {
                   (start.goal.destination ||
                     distance(start.goal, other) < diameter)
                 ) {
-                  if (
-                    both &&
-                    !start.goal.destination &&
-                    other.path[0] &&
-                    !other.path[0].destination
-                  ) {
+                  if (both && !start.goal.destination && other.path[0]) {
                     this.pass(u, start, other);
                     start.length = u.path.length;
                   } else if (!both && this.detour(u, start, other, agents)) {

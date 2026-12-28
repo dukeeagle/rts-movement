@@ -733,6 +733,47 @@ export function movementChecks(api, check) {
     },
   );
   check(
+    "crowded-ranks",
+    "Routing",
+    "Regroup around both gate posts without blocking a neighbor's final slot",
+    () => {
+      let layouts = 0;
+      function cross(n, h, w, x, y, speed, form = "line", goalY = y, gap = 0.69) {
+        const field = new Field(12, 12, [{ x: 0, y: 0, w, h }]);
+        const rank = Array.from({ length: n }, (_, id) => ({
+          id, x: -x, y: y + (id - (n - 1) / 2) * gap,
+          speed, heading: 0, path: [],
+        }));
+        assert(field.order(rank, { x: 6, y: goalY }, form));
+        const slots = rank.map((u) => u.path.at(-1));
+        // Allow three straight crossings for the turn and regrouping.
+        const limit = Math.ceil((3 * (6 + x) * 60) / speed);
+        for (let tick = 0; tick < limit && rank.some((u) => u.path.length); tick++) {
+          field.step(rank, 1 / 60, true);
+          for (const u of rank) assert(field.valid(u));
+        }
+        for (const u of rank) {
+          const slot = slots[u.id];
+          if (u.path.length || Math.hypot(u.x - slot.x, u.y - slot.y) > speed / 60 + 0.001)
+            assert.fail("Missed slot " + u.id + " in " +
+              JSON.stringify({ n, h, w, x, y, speed, form, goalY, gap }));
+        }
+        layouts++;
+      }
+      for (const n of [2, 3, 4, 5, 6])
+        for (const h of [1.3, 1.95, 2.4])
+          for (const w of [0.58, 1.25])
+            for (const x of [3.4, 4.54, 6])
+              for (const y of [0, 0.1, -0.3])
+                for (const speed of [1.25, 3]) cross(n, h, w, x, y, speed);
+      // Two offset approaches. The returning file either meets a neighbor
+      // still sliding into position or starts between two clearance boxes.
+      cross(6, 2, 0.4, 3.5, -0.3, 1.5, "block", -0.7, 0.8);
+      cross(5, 1, 0.8, 3.5, 0, 2, "staggered", -0.7);
+      return layouts + " layouts · every unit finished within a step of its assigned slot";
+    },
+  );
+  check(
     "occupied-corner",
     "Routing",
     "Detour around a stationary unit in a narrow gap and keep both orders",
