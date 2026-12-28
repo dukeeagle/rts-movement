@@ -205,7 +205,7 @@ export function movementChecks(api, check) {
   );
   // Both squads use contact resolution. Time starts when orders issue,
   // and arrival requires ten ticks within half a radius of the exact slot.
-  function traffic(n, gap) {
+  function traffic(n, gap, reverse = false) {
     const walls = gap
       ? [-1, 1].map((i) => ({
           x: 0,
@@ -230,6 +230,10 @@ export function movementChecks(api, check) {
         "line",
       ),
     );
+    if (reverse) {
+      const first = squad.splice(0, n).reverse();
+      squad.reverse().unshift(...first);
+    }
     const traces = squad.map((u) => ({
       goal: u.path.at(-1),
       still: 0,
@@ -270,13 +274,13 @@ export function movementChecks(api, check) {
     const ticks = traces.map((r) => r.arrived);
     const detail =
       squad.length +
-      " actors" +
+      (reverse ? " actors in reverse order" : " actors") +
       (gap ? " through " + gap + " tiles" : "") +
       ", " +
       missed.length +
       " missed, " +
       maxWait +
-      " ticks waiting, " +
+      (maxWait === 1 ? " tick waiting, " : " ticks waiting, ") +
       collisions +
       " ticks overlapping by up to " +
       overlap.toFixed(3) +
@@ -301,7 +305,14 @@ export function movementChecks(api, check) {
     "opposing",
     "Routing",
     "Measure opposing traffic in 1.5- and 2.5-tile gates",
-    () => [traffic(4, 1.5), traffic(6, 2.5)].join(". "),
+    () =>
+      [
+        traffic(4, 1.5),
+        traffic(5, 1.5),
+        traffic(6, 1.5),
+        traffic(6, 1.5, true),
+        traffic(6, 2.5),
+      ].join(". "),
   );
   function controller() {
     const actors = [

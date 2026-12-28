@@ -410,44 +410,102 @@ export class Field {
     }
     return this.route(a, { x: target.x, y: target.y });
   }
+  // Opposing routes can share intermediate samples in a narrow passage.
+  // Skip occupied samples only when the next one is directly reachable.
+  private pass(u: Agent, start: Point, other: Agent) {
+    const goal = u.path.find((p) => p.destination);
+    const incoming = other.path.find((p) => p.destination);
+    if (!goal || !incoming) return;
+    const opposite =
+      (goal.x - start.x) * (incoming.x - other.x) +
+        (goal.y - start.y) * (incoming.y - other.y) <
+      0;
+    if (!opposite) {
+      // A pair in the same column can wind up facing back at one another
+      // after a push. Only advance past a waypoint already underfoot if
+      // each unit occupies the other's sample and the next is closer.
+      const [corner, next] = u.path;
+      const towards = other.path[0];
+      if (
+        distance(start, corner) >= this.radius ||
+        distance(towards, u) >= 2 * this.radius ||
+        distance(start, next) >= distance(start, corner) ||
+        (corner.x - start.x) * (towards.x - other.x) +
+          (corner.y - start.y) * (towards.y - other.y) >=
+          0
+      )
+        return;
+    }
+    while (
+      u.path.length > 1 &&
+      !u.path[0].destination &&
+      distance(u.path[0], other) < 2 * this.radius &&
+      this.visible(u, u.path[1])
+    )
+      u.path.shift();
+  }
   // An occupied navigation corner can make a unit oscillate indefinitely.
-  // Replan just this leg of a move order when terrain cuts off both flanks.
-  private detour(u: Agent, start: Point, blocker: Point) {
+  // Replan just this leg of a move order when terrain cuts off both flanks
+  // or parked neighbors close the approach to an assigned slot.
+  private detour(u: Agent, start: Point, blocker: Agent, agents: Agent[]) {
     const end = u.path.findIndex((p) => p.destination);
-    if (end <= 0) return false;
+    if (end < 0) return false;
     const goal = u.path[end];
     const d = this.radius * 2;
     if (
       Math.max(Math.abs(goal.x - blocker.x), Math.abs(goal.y - blocker.y)) < d
     )
       return false;
-    const x = start.x - blocker.x,
-      y = start.y - blocker.y;
-    const dist = length2D(x, y);
-    if (!dist) return false;
-    for (const side of [-d / dist, d / dist]) {
-      const flank = { x: blocker.x - y * side, y: blocker.y + x * side };
-      if (this.valid(flank) && this.visible(start, flank)) return false;
+    let obstacles = [blocker];
+    if (end === 0) {
+      const remaining = distance(start, goal);
+      if (remaining <= d || remaining >= 3 * d) return false;
+      obstacles = agents.filter(
+        (v) => !v.path.length && distance(start, v) < remaining + d,
+      );
+      if (
+        obstacles.filter(
+          (v) => distance(start, v) < d * 1.5 && distance(goal, v) < remaining,
+        ).length < 2
+      )
+        return false;
+    } else {
+      const x = start.x - blocker.x,
+        y = start.y - blocker.y;
+      const dist = length2D(x, y);
+      if (!dist) return false;
+      for (const side of [-d / dist, d / dist]) {
+        const flank = { x: blocker.x - y * side, y: blocker.y + x * side };
+        if (this.valid(flank) && this.visible(start, flank)) return false;
+      }
     }
-    // A diagonal contact can start inside the conservative square around
-    // the blocker. Step out along its nearest face, away from the blocker.
-    const outside = Math.max(Math.abs(x), Math.abs(y)) >= d;
-    const via = outside
-      ? start
-      : Math.abs(x) > Math.abs(y)
-        ? { x: blocker.x + Math.sign(x) * d, y: start.y }
-        : { x: start.x, y: blocker.y + Math.sign(y) * d };
-    if (!this.valid(via) || !this.visible(start, via)) return false;
+    // A diagonal contact can start inside a conservative square. Step out
+    // along its nearest face before routing around the group.
+    let via = start;
+    for (const p of obstacles) {
+      const x = via.x - p.x,
+        y = via.y - p.y;
+      if (Math.max(Math.abs(x), Math.abs(y)) >= d) continue;
+      via =
+        Math.abs(x) > Math.abs(y)
+          ? { x: p.x + Math.sign(x) * d, y: via.y }
+          : { x: via.x, y: p.y + Math.sign(y) * d };
+    }
+    if (!this.visible(start, via)) return false;
     // Existing obstacles already include walking clearance.
     const field = new Field(
       this.halfWidth - this.radius,
       this.halfHeight - this.radius,
-      [...this.obstacles, { x: blocker.x, y: blocker.y, w: 2 * d, h: 2 * d }],
+      [
+        ...this.obstacles,
+        ...obstacles.map(({ x, y }) => ({ x, y, w: 2 * d, h: 2 * d })),
+      ],
       0,
     );
+    if (!field.valid(via)) return false;
     const leg = field.route(via, goal);
     if (!leg.length) return false;
-    if (!outside) leg.unshift(via);
+    if (via !== start) leg.unshift(via);
     leg.pop(); // Keep the exact endpoint and all queued orders.
     u.path.splice(
       0,
@@ -531,16 +589,24 @@ export class Field {
               if (pass === 0) {
                 const other = k === i ? b : a;
                 if (
-                  !both &&
                   u.path[0] === start.goal &&
-                  !start.goal.destination &&
-                  distance(start.goal, other) < diameter &&
-                  this.detour(u, start, other)
+                  (start.goal.destination ||
+                    distance(start.goal, other) < diameter)
                 ) {
-                  start.length = u.path.length;
-                  u.x = start.x;
-                  u.y = start.y;
-                  continue;
+                  if (
+                    both &&
+                    !start.goal.destination &&
+                    other.path[0] &&
+                    !other.path[0].destination
+                  ) {
+                    this.pass(u, start, other);
+                    start.length = u.path.length;
+                  } else if (!both && this.detour(u, start, other, agents)) {
+                    start.length = u.path.length;
+                    u.x = start.x;
+                    u.y = start.y;
+                    continue;
+                  }
                 }
                 const cross =
                   sign *
