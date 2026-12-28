@@ -9,7 +9,7 @@ const phone = { width: 390, height: 844 };
 
 // Test the shipped page without exposing a debug API. The coordinates come
 // from the original room at the two viewport sizes, in CSS pixels.
-async function yard(browser, mobile) {
+async function yard(browser, mobile, { stepped = false } = {}) {
   const page = await browser.newPage({
     viewport: mobile ? phone : desktop,
     deviceScaleFactor: mobile ? 2 : 1,
@@ -19,11 +19,22 @@ async function yard(browser, mobile) {
   });
   page.setDefaultTimeout(15000);
   const session = await page.context().newCDPSession(page);
-  const text = (id, value) =>
-    page.waitForFunction(
+  if (stepped) {
+    // Install before the game samples performance.now() or starts its RAF.
+    await page.clock.install({ time: 0 });
+    await page.clock.pauseAt(60_000);
+  }
+  const text = async (id, value) => {
+    if (stepped) {
+      await page.clock.fastForward(120);
+      assert.equal(await page.locator("#" + id).textContent(), value, id);
+      return;
+    }
+    await page.waitForFunction(
       ([id, value]) => document.getElementById(id).textContent === value,
       [id, value],
     );
+  };
   const paint = () =>
     page.evaluate(
       () =>
@@ -342,7 +353,7 @@ const trials = [
     "Orders",
     "Recall a group by touch and move it to the goal",
     async (_, mobile) => {
-      const { page, text, session } = await mobile();
+      const { page, text, session } = await mobile({ stepped: true });
       await page.locator("#reset").tap();
       await text("count", "0");
       await touchDrag(session);
@@ -355,13 +366,17 @@ const trials = [
       await group.tap();
       await text("count", "60");
       await page.touchscreen.tap(295, 486);
-      await page.waitForFunction(
-        () => document.getElementById("room").textContent === "COMPLETE",
-        null,
-        { timeout: 60000 },
-      );
-      await text("score", "60 / 60");
-      return "Chromium touch emulation at 390 × 844. All 60 units arrived.";
+      // The game caps each RAF at 120 ms. Slow software rendering can
+      // otherwise exhaust a wall-clock timeout before the squad arrives.
+      // Allow six game seconds for the 278-tick crossing, including stops.
+      const room = page.locator("#room");
+      for (let i = 0; i < 50; i++) {
+        await page.clock.fastForward(120);
+        if ((await room.textContent()) === "COMPLETE") break;
+      }
+      assert.equal(await page.locator("#score").textContent(), "60 / 60");
+      assert.equal(await room.textContent(), "COMPLETE");
+      return "Chromium touch emulation at 390 × 844. All 60 units stopped in the goal within six simulated seconds.";
     },
   ],
 ];
@@ -381,8 +396,9 @@ export async function browserChecks(check) {
     return;
   }
   try {
-    let desktopYard, phoneYard;
-    const mobile = () => (phoneYard ??= yard(browser, true));
+    let desktopYard;
+    // Each phone trial owns its context. Only the crossing uses a test clock.
+    const mobile = (options) => yard(browser, true, options);
     for (const [id, system, name, run] of trials) {
       await check(id, system, name, async () => {
         const desk = await (desktopYard ??= yard(browser, false));
