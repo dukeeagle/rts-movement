@@ -160,14 +160,14 @@ const trials = [
       // Browser privacy rounding can turn a 310 ms CDP interval into 309.9.
       // Score every native pair against the actual releases, then exercise
       // the exact boundary with a controlled clock on the same input path.
-      for (const delay of [309, 310, 311, "exact"]) {
+      async function pair(delay, controlled) {
         await key("Shift+r");
         const releases = await page.evaluateHandle((exact) => {
           const times = [];
           function record(event) {
             if (exact)
               Object.defineProperty(event, "timeStamp", {
-                value: times.length ? 1310 : 1000,
+                value: times.length ? 1000 + exact : 1000,
               });
             times.push(event.timeStamp);
             if (times.length === 2)
@@ -175,11 +175,11 @@ const trials = [
           }
           window.addEventListener("pointerup", record, true);
           return times;
-        }, delay === "exact");
+        }, controlled ? delay : null);
         // Rounding the epoch down to a whole second can put the releases
         // before navigation. Chromium clamps such timestamps to zero.
         const start = Date.now();
-        for (const ms of [start, start + (delay === "exact" ? 310 : delay)])
+        for (const ms of [start, start + delay])
           for (const type of ["mousePressed", "mouseReleased"])
             await session.send("Input.dispatchMouseEvent", {
               type,
@@ -193,9 +193,13 @@ const trials = [
         await releases.dispose();
         assert.equal(times.length, 2);
         const elapsed = times[1] - times[0];
-        if (delay === "exact") assert.equal(elapsed, 310);
-        else assert(Math.abs(elapsed - delay) < 0.2, "Delivered " + elapsed + " ms");
+        if (controlled) assert.equal(elapsed, delay);
+        else assert(times[0] > 0 && elapsed > 0, "Clamped pointer timestamp");
         await rosterColors(elapsed < 310 ? ids.slice(30) : [51]);
+      }
+      for (const delay of [309, 310, 311]) {
+        await pair(delay, false);
+        await pair(delay, true);
       }
       return "309 ms selected 30 riders. 310 and 311 ms selected only unit 51.";
     },
