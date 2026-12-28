@@ -1,0 +1,369 @@
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+import { spawn } from "./demo/rooms.js";
+
+const roster = spawn(60);
+const ids = roster.map((u) => u.id);
+const desktop = { width: 1120, height: 740 };
+const phone = { width: 390, height: 844 };
+
+// Test the shipped page without exposing a debug API. The coordinates come
+// from the original room at the two viewport sizes, in CSS pixels.
+async function yard(browser, mobile) {
+  const page = await browser.newPage({
+    viewport: mobile ? phone : desktop,
+    deviceScaleFactor: mobile ? 2 : 1,
+    isMobile: mobile,
+    hasTouch: mobile,
+    reducedMotion: "reduce",
+  });
+  page.setDefaultTimeout(15000);
+  const session = await page.context().newCDPSession(page);
+  const text = (id, value) =>
+    page.waitForFunction(
+      ([id, value]) => document.getElementById(id).textContent === value,
+      [id, value],
+    );
+  const paint = () =>
+    page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+  const map = async () => {
+    await paint();
+    return page.locator("#map").evaluate((canvas) => canvas.toDataURL());
+  };
+  // Sample each starting position independently. Equal counts alone would
+  // miss a wrong actor or a stale unit when switching between groups.
+  async function rosterColors(expected, preview = false) {
+    await text("count", String(expected.length));
+    await text("countLabel", preview ? "preview" : "selected");
+    // Cycling to another single unit never changes the count. Wait for the
+    // actual minimap redraw, even when the counters already match.
+    await paint();
+    const observed = await page.evaluate(
+      ({ roster, preview }) => {
+        const map = document.getElementById("map").getContext("2d");
+        return roster
+          .filter(({ x, y }) => {
+            const [r, g, b] = map.getImageData(
+              Math.floor(170 + 10 * x),
+              Math.floor(140 + 10 * y),
+              1,
+              1,
+            ).data;
+            return preview
+              ? r === 188 && g === 103 && b === 0
+              : r === 0 && g === 124 && b === 97;
+          })
+          .map((u) => u.id);
+      },
+      { roster, preview },
+    );
+    assert.deepEqual(observed, expected);
+  }
+  const key = (k) => page.keyboard.press(k);
+  await page.goto(new URL("Play.html", import.meta.url).href);
+  await text("score", "0 / 60");
+  return { page, session, text, paint, map, rosterColors, key };
+}
+
+async function glow(page, mobile, preview) {
+  const clip = mobile
+    ? { x: 36, y: 420, width: 120, height: 65 }
+    : { x: 100, y: 270, width: 335, height: 160 };
+  const image = await page.screenshot({ clip });
+  // Read actual rendered rings, including the high-density phone viewport.
+  const pixels = await page.evaluate(
+    async ({ png, preview }) => {
+      const bitmap = await createImageBitmap(
+        new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))]),
+      );
+      const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext(
+        "2d",
+      );
+      ctx.drawImage(bitmap, 0, 0);
+      const { data } = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i],
+          g = data[i + 1],
+          b = data[i + 2];
+        if (
+          preview
+            ? r > 245 && g > 185 && g < 215 && b < 65
+            : r < 115 && g > 242 && b > 145 && b < 190
+        )
+          n++;
+      }
+      return n;
+    },
+    { png: image.toString("base64"), preview },
+  );
+  assert(
+    pixels > 20,
+    "Missing " +
+      (preview ? "gold preview" : "mint selection") +
+      " on the stage",
+  );
+}
+async function touchDrag(session) {
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: 26, y: 405 }],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: [{ x: 165, y: 505 }],
+  });
+}
+const endDrag = (session) =>
+  session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+
+async function box({ page, session, rosterColors }, mobile) {
+  if (mobile) {
+    await touchDrag(session);
+  } else {
+    await page.mouse.move(90, 260);
+    await page.mouse.down();
+    await page.mouse.move(460, 440);
+  }
+  await rosterColors(ids, true);
+  await glow(page, mobile, true);
+  if (mobile) await endDrag(session);
+  else await page.mouse.up();
+  await rosterColors(ids);
+  await glow(page, mobile, false);
+}
+
+const trials = [
+  [
+    "displayedBox",
+    "Selection",
+    "Match rendered highlights to selected IDs at pixel ratios 1 and 2",
+    async (desk, mobile) => {
+      await box(desk, false);
+      await box(await mobile(), true);
+      return "60 preview and selection markers at each size, with visible gold and mint highlights";
+    },
+  ],
+  [
+    "doubleClick",
+    "Selection",
+    "Test same-type double clicks around 310 ms through the browser",
+    async ({ session, rosterColors, key }) => {
+      // Chromium timestamps the real pointer releases rather than depending
+      // on how long the host takes to deliver the next event.
+      for (const delay of [309, 310, 311]) {
+        await key("Shift+r");
+        const start = Math.floor(Date.now() / 1000);
+        for (const timestamp of [start, start + delay / 1000])
+          for (const type of ["mousePressed", "mouseReleased"])
+            await session.send("Input.dispatchMouseEvent", {
+              type,
+              x: 128,
+              y: 367,
+              button: "left",
+              clickCount: 1,
+              timestamp,
+            });
+        await rosterColors(delay < 310 ? ids.slice(30) : [51]);
+      }
+      return "309 ms selected 30 riders. 310 and 311 ms selected only unit 51.";
+    },
+  ],
+  [
+    "recall",
+    "Hotkeys",
+    "Save, extend and recall a group before issuing a move",
+    async ({ page, key, text, rosterColors }) => {
+      await page.mouse.click(173, 300);
+      await key("Control+1");
+      await page.mouse.click(128, 367);
+      await key("Shift+1");
+      await key("Escape");
+      await text("count", "0");
+      await key("1");
+      await rosterColors([1, 51]);
+      await key("Alt+p");
+      await key("F3");
+      await text("activity", "60 idle · Paused");
+      await page.mouse.click(846, 445, { button: "right" });
+      await text("activity", "58 idle · Paused");
+      await key("g");
+      await text("activity", "60 idle · Paused");
+      await key("Alt+p");
+    },
+  ],
+  [
+    "focus",
+    "Hotkeys",
+    "Keep repeated shortcuts and typing from changing selection",
+    async ({ page, key, rosterColors }) => {
+      await key("F9");
+      await page.locator("#keySearch").click();
+      await page.keyboard.type("aaa");
+      assert.equal(await page.locator("#keySearch").inputValue(), "aaa");
+      await page.locator("#close").click();
+      await rosterColors([]);
+      await page.keyboard.down("Comma");
+      await page.keyboard.down("Comma");
+      await page.keyboard.up("Comma");
+      await rosterColors([1]);
+      await key("Comma");
+      await rosterColors([2]);
+    },
+  ],
+  [
+    "drag",
+    "Orders",
+    "Distinguish right clicks and pans at 4, 5 and 6 pixels",
+    async ({ page, map, key, text }) => {
+      await key("Control+Comma");
+      await key("Alt+p");
+      await key("F3");
+      await text("activity", "60 idle · Paused");
+      const initial = await map();
+      for (const offset of [4, 5, 6]) {
+        await page.mouse.move(846, 445);
+        await page.mouse.down({ button: "right" });
+        await page.mouse.move(846 + offset, 445);
+        await page.mouse.up({ button: "right" });
+        assert.equal(
+          (await map()) !== initial,
+          offset > 5,
+          "Unexpected camera movement at " + offset + " px",
+        );
+        await text("activity", (offset > 5 ? "60" : "0") + " idle · Paused");
+        await key("g");
+        await text("activity", "60 idle · Paused");
+      }
+      await key("Alt+p");
+    },
+  ],
+  [
+    "edgeScroll",
+    "Camera",
+    "Stop edge scrolling on pointer exit, blur and room restart",
+    async ({ page, map, key }) => {
+      const home = await map();
+      for (const action of ["leave", "blur", "restart"]) {
+        await page.mouse.move(1110, 400);
+        await page.waitForFunction(
+          (before) => document.getElementById("map").toDataURL() !== before,
+          home,
+        );
+        if (action === "leave") await page.mouse.move(-20, 400);
+        if (action === "blur") await key("Tab");
+        if (action === "restart") await key("Shift+r");
+        const after = await map();
+        assert.equal(
+          (await map()) === after,
+          true,
+          "Camera drift after " + action,
+        );
+        if (action === "restart") assert(after === home);
+        await page.mouse.click(560, 403);
+        await key("f");
+        assert((await map()) === home);
+      }
+    },
+  ],
+  [
+    "wheelModes",
+    "Camera",
+    "Compare wheel pixel, line and page deltas after a resize",
+    async ({ page, map, key }) => {
+      await page.setViewportSize({ width: 1000, height: 700 });
+      const home = await map();
+      await page.mouse.move(460, 360);
+      const stage = page.locator("#stage");
+      for (const [deltaMode, deltaY, pixels] of [
+        [1, -10, -160],
+        [2, -1, -634],
+      ]) {
+        await page.mouse.wheel(0, pixels);
+        const zoomed = await map();
+        assert(zoomed !== home, "No wheel response");
+        await key("f");
+        assert((await map()) === home);
+        // Playwright's mouse wheel emits pixels only. Send equivalent line
+        // and page WheelEvents to the same mounted adapter.
+        await stage.dispatchEvent("wheel", {
+          clientX: 460,
+          clientY: 360,
+          deltaMode,
+          deltaY,
+        });
+        assert(
+          (await map()) === zoomed,
+          "Wheel mode " + deltaMode + " changed the viewport",
+        );
+        await key("f");
+        await map();
+      }
+      return "Native pixel wheel vs equivalent line and page WheelEvents";
+    },
+  ],
+  [
+    "touchMove",
+    "Orders",
+    "Recall a group by touch and move it to the goal",
+    async (_, mobile) => {
+      const { page, text, session } = await mobile();
+      await page.locator("#reset").tap();
+      await text("count", "0");
+      await touchDrag(session);
+      await endDrag(session);
+      await text("count", "60");
+      const group = page.locator("#groups button").first();
+      await group.tap();
+      await page.touchscreen.tap(60, 438);
+      await text("count", "1");
+      await group.tap();
+      await text("count", "60");
+      await page.touchscreen.tap(295, 486);
+      await page.waitForFunction(
+        () => document.getElementById("room").textContent === "COMPLETE",
+        null,
+        { timeout: 60000 },
+      );
+      await text("score", "60 / 60");
+      return "Chromium touch emulation at 390 × 844. All 60 units arrived.";
+    },
+  ],
+];
+
+export async function browserChecks(check) {
+  const bundled = () =>
+    chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
+  let browser;
+  try {
+    browser = await (process.platform === "darwin" && !process.env.CI
+      ? chromium.launch({ channel: "chrome" }).catch(bundled)
+      : bundled());
+  } catch (error) {
+    console.error(error);
+    for (const [id, system, name] of trials)
+      await check(id, system, name, null);
+    return;
+  }
+  try {
+    let desktopYard, phoneYard;
+    const mobile = () => (phoneYard ??= yard(browser, true));
+    for (const [id, system, name, run] of trials) {
+      await check(id, system, name, async () => {
+        const desk = await (desktopYard ??= yard(browser, false));
+        await desk.key("Shift+r");
+        return run(desk, mobile);
+      });
+    }
+  } finally {
+    await browser.close();
+  }
+}

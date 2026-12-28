@@ -48,9 +48,11 @@ Run `bun run build` to rebuild the demo and `bun run check` to exercise the buil
 
 ## Movement report
 
-Run `bun run parity` to run the same checks against the current TypeScript sources. It writes `output/parity.json`, or the path in `RTS_REPORT`. Each check records its own outcome. A failure leaves the report available and exits with a nonzero status.
+Install Chromium with `bunx playwright install chromium`. Run `bun run parity` to exercise the TypeScript sources and the offline [Play.html](Play.html) in a fresh browser profile. Rebuild the page with `bun run build` after changing its sources. The command writes `output/parity.json` or the path in `RTS_REPORT`. A failed check or unavailable browser leaves the report available and exits with a nonzero status.
 
-Passing checks cover local behavior. The report lists the remaining [browser experiments](research/PIPELINE.md) and [player trials](research/PLAYTEST.md) as planned. To compare shortcut defaults separately, run `RTS_KEYS_REPORT=output/keys.json bun verify-keys.mjs < /path/to/hotkeys.json`. Only counts go into the shortcut report.
+The browser checks use mouse, keyboard and emulated touch input. They check visible highlight colors, individual minimap markers, selected and idle counts, viewport changes and goal completion. The wheel comparison also sends line and page events to the canvas. [Hardware measurements](research/PIPELINE.md) and [player trials](research/PLAYTEST.md) remain open.
+
+To compare shortcut defaults separately, run `RTS_KEYS_REPORT=output/keys.json bun verify-keys.mjs < /path/to/hotkeys.json`. Only counts go into the shortcut report.
 
 For fixed simulation ticks, saved games and replays, see [rts-base](https://github.com/dukeeagle/rts-base).
 
