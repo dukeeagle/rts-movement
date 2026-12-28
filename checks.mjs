@@ -151,6 +151,23 @@ export function movementChecks(api, check) {
     "Routing",
     "Check swept segments against independently expanded walls",
     () => {
+      // Shots may graze a wall's outside face. Two adjoining walls
+      // remove that face, even when the shot runs exactly along the seam.
+      for (const vertical of [false, true]) {
+        const pt = (x, y) => vertical ? { x: y, y: x } : { x, y };
+        const left = pt(-2, 0), right = pt(2, 0);
+        const block = (x, y) => ({ ...pt(x, y), w: 1, h: 1 });
+        const base = block(0, -0.5);
+        const field = (...other) => new Field(5, 5, [base, ...other]);
+        assert(field().clearLine(left, right));
+        assert(field(block(1, 0.5)).clearLine(left, right));
+        assert(field(block(0, 0.501)).clearLine(left, right));
+        const shut = field(block(0, 0.5));
+        assert(!shut.clearLine(left, right));
+        assert(!shut.clearLine(right, left));
+        assert(!shut.clearLine(pt(-0.75, 0), pt(0.75, 0)));
+        assert(shut.clearLine(left, pt(-0.5, 0)));
+      }
       // Separating-axis test against horizontal, vertical and segment-normal
       // axes, independent of the route solver's slab intersection.
       function enters(a, b, r, radius) {

@@ -154,7 +154,41 @@ export class Field {
   }
   // Test the physical wall, without the clearance reserved for walking.
   clearLine(a: Point, b: Point) {
-    return this.visible(a, b, this.radius);
+    if (!this.visible(a, b, this.radius)) return false;
+    // An exposed face can be grazed, but a gate flush with the adjoining
+    // wall has no opening along their shared edge. Require a nonzero
+    // length of overlap, so exterior corners remain legal.
+    const horizontal = Math.abs(a.y - b.y) < grazing;
+    if (!horizontal && Math.abs(a.x - b.x) >= grazing) return true;
+    const x = horizontal ? "x" : "y",
+      y = horizontal ? "y" : "x";
+    const w = horizontal ? "w" : "h",
+      h = horizontal ? "h" : "w";
+    const low = Math.min(a[x], b[x]),
+      high = Math.max(a[x], b[x]);
+    const line = (a[y] + b[y]) / 2;
+    const nearby =
+      high - low <= 2
+        ? this.nearby((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
+        : this.obstacles;
+    for (const p of nearby) {
+      const edge = p[y] + p[h] / 2 - this.radius;
+      if (Math.abs(edge - line) > grazing) continue;
+      const start = Math.max(low, p[x] - p[w] / 2 + this.radius);
+      const end = Math.min(high, p[x] + p[w] / 2 - this.radius);
+      if (end <= start) continue;
+      for (const q of nearby) {
+        const face = q[y] - q[h] / 2 + this.radius;
+        if (
+          face <= edge + 1e-9 &&
+          Math.abs(face - line) <= grazing &&
+          q[x] - q[w] / 2 + this.radius < end &&
+          q[x] + q[w] / 2 - this.radius > start
+        )
+          return false;
+      }
+    }
+    return true;
   }
   private visible(a: Point, b: Point, inset = 0) {
     const dx = b.x - a.x,
@@ -617,7 +651,9 @@ export class Field {
     return null;
   }
 
-  private leaveContact(start: Point, obstacles: Point[], field: Field) {
+  // Return a short, visible exit from square body clearances before a
+  // detour on the temporary field. The input point stays on this field.
+  leaveContact(start: Point, obstacles: readonly Point[], field: Field) {
     // A diagonal contact can start inside a square clearance box.
     const d = this.radius * 2;
     let via = start;
