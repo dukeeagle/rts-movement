@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { rooms, spawn } from "./demo/rooms.js";
+import { checkRankTurns } from "./rank-checks.mjs";
 import { marchChecks } from "./march-checks.mjs";
 
 // CI runs the built package. The dashboard runs these same assertions directly
@@ -770,7 +771,8 @@ export function movementChecks(api, check) {
       // still sliding into position or starts between two clearance boxes.
       cross(6, 2, 0.4, 3.5, -0.3, 1.5, "block", -0.7, 0.8);
       cross(5, 1, 0.8, 3.5, 0, 2, "staggered", -0.7);
-      return layouts + " layouts · every unit finished within a step of its assigned slot";
+      checkRankTurns(Field);
+      return layouts + " layouts and 4 collision regressions · every unit finished within a step of its assigned slot";
     },
   );
   check(
@@ -782,25 +784,31 @@ export function movementChecks(api, check) {
         { x: 0, y: 0, w: 1.66, h: 1.36 },
         { x: -1.7, y: -1.37, w: 0.54, h: 0.54 },
       ]);
-      const mover = {
-        id: 1, x: -1.145, y: -0.688, heading: 0, speed: 3, path: [],
-      };
-      const idle = { ...mover, id: 2, x: -0.854, y: -1.197, path: [] };
-      assert(field.order([mover], { x: 3, y: 1 }));
-      assert(field.order([mover], { x: 3, y: -2 }, "block", true));
-      let reachedFirst = false;
-      for (let tick = 0; tick < 240 && mover.path.length; tick++) {
-        const { x, y } = mover;
-        field.step([mover, idle], 1 / 60, true);
-        assert(field.valid(mover));
-        assert(Math.hypot(mover.x - x, mover.y - y) <= mover.speed / 60 + 1e-8);
-        assert(Math.hypot(mover.x - idle.x, mover.y - idle.y) >= 0.5 - 1e-8);
-        if (Math.hypot(mover.x - 3, mover.y - 1) <= mover.speed / 60)
-          reachedFirst = true;
+      for (const generated of [false, true]) {
+        const mover = {
+          id: 1, x: -1.145, y: -0.688, heading: 0, speed: 3, path: [],
+        };
+        const idle = { ...mover, id: 2, x: -0.854, y: -1.197, path: [] };
+        const first = { x: 3, y: 1 };
+        if (generated) mover.path = field.route(mover, first);
+        else assert(field.order([mover], first, "block"));
+        assert(field.order([mover], { x: 3, y: -2 }, "block", true));
+        // The queued order must not swallow the raw steering endpoint.
+        mover.path = JSON.parse(JSON.stringify(mover.path));
+        let reachedFirst = false;
+        for (let tick = 0; tick < 240 && mover.path.length; tick++) {
+          const { x, y } = mover;
+          field.step([mover, idle], 1 / 60, true);
+          assert(field.valid(mover));
+          assert(Math.hypot(mover.x - x, mover.y - y) <= mover.speed / 60 + 1e-8);
+          assert(Math.hypot(mover.x - idle.x, mover.y - idle.y) >= 0.5 - 1e-8);
+          if (Math.hypot(mover.x - 3, mover.y - 1) <= mover.speed / 60)
+            reachedFirst = true;
+        }
+        assert(reachedFirst);
+        assert.deepEqual([mover.x, mover.y, mover.path], [3, -2, []]);
+        assert.deepEqual([idle.x, idle.y], [-0.854, -1.197]);
       }
-      assert(reachedFirst);
-      assert.deepEqual([mover.x, mover.y, mover.path], [3, -2, []]);
-      assert.deepEqual([idle.x, idle.y], [-0.854, -1.197]);
     },
   );
   check(

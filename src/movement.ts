@@ -6,10 +6,21 @@ export type Agent = Point & {
   id: number;
   // Only order endpoints carry the requested formation center. Navigation
   // corners don't become waypoints, even after a JSON save and reload.
-  path: (Point & { destination?: Point; pace?: number; waitTicks?: number })[];
+  path: (Point & {
+    destination?: Point;
+    pace?: number;
+    waitTicks?: number;
+    /** Pace for a tight turn when contacts are enabled. */
+    contactPace?: number;
+    /** End of a generated route, independent of player waypoint semantics. */
+    routed?: boolean;
+  })[];
   speed: number;
   heading: number;
 };
+// The visibility graph allows corner grazing. A contact projection must
+// also leave the outgoing leg clear for every intermediate tick.
+const grazing = 0.00001;
 const distance = (a: Point, b: Point) => length2D(a.x - b.x, a.y - b.y);
 export const inside = (p: Point, r: Rect) =>
   Math.abs(p.x - r.x) < r.w / 2 && Math.abs(p.y - r.y) < r.h / 2;
@@ -141,10 +152,10 @@ export class Field {
       // Most segments are short separation steps. Reject disjoint boxes
       // before dividing, in the same coordinates as the exact slab test.
       const x = r.x - a.x,
-        w = r.w * 0.5 - inset - 0.00001;
+        w = r.w * 0.5 - inset - grazing;
       if (x - Math.abs(w) >= x1 || x + Math.abs(w) <= x0) continue;
       const y = r.y - a.y,
-        h = r.h * 0.5 - inset - 0.00001;
+        h = r.h * 0.5 - inset - grazing;
       if (y - Math.abs(h) >= y1 || y + Math.abs(h) <= y0) continue;
       // Only intersect the open interior. Grazing a corner is legal.
       let lo = 0,
@@ -221,7 +232,11 @@ export class Field {
       }
       if (!rounded) route.push(b);
     }
-    route.push(path[path.length - 1]);
+    // Raw steering paths (work, pursuit) have no formation destination.
+    // Mark the end of the bend so contact handling can recognize its samples
+    // after a save, without treating arbitrary points as disposable.
+    const end = { ...path[path.length - 1], routed: true };
+    route.push(end);
     return route;
   }
   // A destination between bodies can be valid but cut off from the field.
@@ -362,7 +377,17 @@ export class Field {
     // Tight ranks can request a common arrival even at equal speeds, so a
     // short inside route doesn't strand the outer file behind its own line.
     const mixed = sorted.some((u) => u.speed !== sorted[0].speed);
-    if ((mixed || synchronize) && sorted.every((u) => u.speed > 0)) {
+    // Diagonally adjacent slots can seal off an inner slot while its owner
+    // is still rounding a bend. Let the leading files land first. Keep mixed
+    // speeds, explicit synchronization and the soft solver unchanged.
+    const tight =
+      !mixed &&
+      !synchronize &&
+      cols >= 2 &&
+      rows >= 2 &&
+      gap * Math.SQRT2 < 4 * this.radius &&
+      plans.some((p) => p.length > 1);
+    if ((mixed || synchronize || tight) && sorted.every((u) => u.speed > 0)) {
       const lengths = plans.map((path, i) => {
         let from = start(sorted[i]),
           total = 0;
@@ -373,14 +398,36 @@ export class Field {
         return total;
       });
       const duration = Math.max(...lengths.map((n, i) => n / sorted[i].speed));
+      let delays: number[] | undefined;
+      if (tight) {
+        const ax = cx - sorted.reduce((sum, a) => sum + start(a).x, 0) / n;
+        const ay = cy - sorted.reduce((sum, a) => sum + start(a).y, 0) / n;
+        const mag = length2D(ax, ay) || 1;
+        const depths = slots.map(
+          (p) => ((p.x - cx) * ax + (p.y - cy) * ay) / mag,
+        );
+        const front = Math.max(...depths);
+        // For each rank of depth allow one stride plus a body of clearance.
+        delays = depths.map(
+          (depth, i) =>
+            ((1 + (this.radius * 2) / gap) * (front - depth)) / sorted[i].speed,
+        );
+      }
       if (duration > 0)
         plans.forEach((path, i) => {
-          const pace = Math.min(sorted[i].speed, lengths[i] / duration);
-          if (pace > 0) plans[i] = path.map((p) => ({ ...p, pace }));
+          const pace = Math.min(
+            sorted[i].speed,
+            lengths[i] / (duration + (delays?.[i] ?? 0)),
+          );
+          if (pace > 0)
+            plans[i] = path.map((p) =>
+              tight ? { ...p, contactPace: pace } : { ...p, pace },
+            );
         });
     }
     sorted.forEach((u, i) => {
-      const end = plans[i].at(-1)!;
+      const end: Agent["path"][number] = plans[i].at(-1)!;
+      delete end.routed;
       Object.assign(end, { destination: { x: at.x, y: at.y } });
       if (queue) u.path.push(...plans[i]);
       else u.path = plans[i];
@@ -460,8 +507,9 @@ export class Field {
     while (
       u.path.length > 1 &&
       !u.path[0].destination &&
+      !u.path[0].routed &&
       distance(u.path[0], other) < 2 * this.radius &&
-      this.visible(u, u.path[1])
+      this.visible(u, u.path[1], -grazing)
     )
       u.path.shift();
   }
@@ -477,13 +525,19 @@ export class Field {
     const d = this.radius * 2;
     const remaining = distance(start, goal);
     const parked: Point[] = agents.filter(
-      (a) => !a.path.length && distance(start, a) < remaining + d,
+      (a) => !a.path.length && distance(start, a) < remaining + 3 * d,
     );
     if (!direct) return parked;
-    const blocking = parked.filter(
-      (p) => distance(start, p) < 1.5 * d && distance(goal, p) < remaining,
-    ).length;
-    if (blocking >= 2) return parked;
+    // Two bodies in contact can wedge the mover even when one is
+    // slightly behind it relative to the goal.
+    let blocking = 0,
+      touching = 0;
+    for (const p of parked) {
+      const gap = distance(start, p);
+      if (gap < 1.5 * d && distance(goal, p) < remaining) blocking++;
+      if (gap < d + 1e-6) touching++;
+      if (blocking >= 2 || touching >= 2) return parked;
+    }
     const center = goal.destination;
     if (!blocking || !center) return null;
     for (const a of agents) {
@@ -551,7 +605,7 @@ export class Field {
   // Replan just this leg of a move order when terrain cuts off both flanks
   // or parked neighbors close the approach to an assigned slot.
   private detour(u: Agent, start: Point, blocker: Agent, agents: Agent[]) {
-    const end = u.path.findIndex((p) => p.destination);
+    const end = u.path.findIndex((p) => p.destination || p.routed);
     if (end < 0) return false;
     const goal = u.path[end];
     const d = this.radius * 2;
@@ -561,10 +615,10 @@ export class Field {
       return false;
     let obstacles: Point[] = [blocker];
     const remaining = distance(start, goal);
-    const near = remaining > d && remaining < 3 * d;
+    const near = remaining > d && remaining < 6 * d;
     if (end === 0 && !near) return false;
     // A neighbor can park on a previously clear bend during the approach.
-    if (near && (end === 0 || distance(start, u.path[0]) < d)) {
+    if (near && (end === 0 || distance(start, u.path[0]) < 2 * d)) {
       const cluster = this.slotBlockers(start, goal, agents, end === 0);
       if (!cluster) return false;
       obstacles = cluster;
@@ -598,7 +652,11 @@ export class Field {
       0,
       end,
       ...leg.map((p) =>
-        goal.pace === undefined ? p : { ...p, pace: goal.pace },
+        goal.contactPace !== undefined
+          ? { ...p, contactPace: goal.contactPace }
+          : goal.pace === undefined
+            ? p
+            : { ...p, pace: goal.pace },
       ),
     );
     return true;
@@ -614,7 +672,8 @@ export class Field {
     // solver keeps its original movement budget when no surface rules apply.
     const rule = this.travel;
     const limits = rule ? new Map<Agent, number>() : undefined;
-    for (const a of agents) {
+    for (let index = 0; index < agents.length; index++) {
+      const a = agents[index];
       // Scheduled departures are resting contacts until their reserved tick.
       const first = a.path[0];
       if (first?.waitTicks) {
@@ -624,7 +683,10 @@ export class Field {
       let remaining = dt;
       while (remaining > 0 && a.path.length && a.speed > 0) {
         const b = a.path[0],
-          speed = Math.min(a.speed, b.pace ?? a.speed),
+          speed = Math.min(
+            a.speed,
+            b.pace ?? (contacts ? b.contactPace : undefined) ?? a.speed,
+          ),
           budget = speed * remaining,
           d = distance(a, b);
         let travel = budget,
@@ -640,15 +702,22 @@ export class Field {
             throw RangeError("Invalid travel budget");
           limits.set(a, (limits.get(a) ?? a.speed * dt) + (travel - cost));
         }
+        // Interpolation spans one tick. When the chord would cut a wall,
+        // finish at the last visible sample and continue on the next tick.
         if (d > 0.01) a.heading = bearing(b.x - a.x, b.y - a.y);
         if (d <= travel) {
+          if (b !== first && contacts && !this.visible(before[index], b)) break;
           a.x = b.x;
           a.y = b.y;
           remaining -= cost / speed;
           a.path.shift();
         } else {
-          a.x += ((b.x - a.x) * travel) / d;
-          a.y += ((b.y - a.y) * travel) / d;
+          const x = a.x + ((b.x - a.x) * travel) / d,
+            y = a.y + ((b.y - a.y) * travel) / d;
+          if (b !== first && contacts && !this.visible(before[index], { x, y }))
+            break;
+          a.x = x;
+          a.y = y;
           break;
         }
       }
@@ -676,14 +745,16 @@ export class Field {
                 u = agents[k];
               if (!start.goal) continue;
               const sign = k === i ? 1 : -1;
+              const other = k === i ? b : a;
+              const budget = limits?.get(u) ?? u.speed * dt;
               let dx = u.x - start.x + sign * push * nx,
                 dy = u.y - start.y + sign * push * ny;
               // Slide around a stationary blocker instead of running in place.
               if (pass === 0) {
-                const other = k === i ? b : a;
                 if (
                   u.path[0] === start.goal &&
                   (start.goal.destination ||
+                    start.goal.routed ||
                     distance(start.goal, other) < diameter)
                 ) {
                   if (both && !start.goal.destination && other.path[0]) {
@@ -700,25 +771,63 @@ export class Field {
                   sign *
                   (nx * (start.goal.y - start.y) -
                     ny * (start.goal.x - start.x));
+                // A sample inside the other body is unreachable. A fixed
+                // sideways kick would oscillate across it every tick.
+                const free = Math.max(
+                  0,
+                  distance(start.goal, other) - diameter,
+                );
                 const slide =
                   sign *
                   (Math.abs(cross) < 1e-6 ? 1 : Math.sign(cross)) *
                   push *
-                  0.85;
+                  Math.min(0.85, free / this.radius);
                 dx -= ny * slide;
                 dy += nx * slide;
               }
-              const factor = Math.min(
-                1,
-                (limits?.get(u) ?? u.speed * dt) / (length2D(dx, dy) || 1),
-              );
+              const factor = Math.min(1, budget / (length2D(dx, dy) || 1));
               const p = { x: start.x + dx * factor, y: start.y + dy * factor };
               if (
                 !this.valid(p) ||
                 !this.visible(start, p) ||
-                (u.path.length && !this.visible(p, u.path[0]))
-              )
+                (u.path.length && !this.visible(p, u.path[0], -grazing))
+              ) {
+                // If the wall prevents a correction, a following unit must
+                // brake before overlap grows beyond one tick of travel.
+                // Opposing files still need room to slide past one another.
+                const next = other.path[0];
+                if (
+                  u.path[0] === start.goal &&
+                  distance(u, other) < diameter - budget &&
+                  distance(start, other) > distance(u, other) &&
+                  (!next ||
+                    (distance(start.goal, next) >= diameter &&
+                      (start.goal.x - start.x) * (next.x - other.x) +
+                        (start.goal.y - start.y) * (next.y - other.y) >
+                        0))
+                ) {
+                  u.x = start.x;
+                  u.y = start.y;
+                  touched = true;
+                }
                 continue;
+              }
+              // Slide onto the next visible sample only when the occupied
+              // point is no longer getting closer. Never consume an endpoint.
+              if (
+                u.path[0] === start.goal &&
+                !start.goal.destination &&
+                !start.goal.routed &&
+                u.path.length > 1 &&
+                distance(start, start.goal) < diameter &&
+                distance(start.goal, other) < diameter &&
+                distance(p, start.goal) + 1e-6 >= distance(start, start.goal) &&
+                u.path.some((t) => t.destination || t.routed) &&
+                this.visible(p, u.path[1], -grazing)
+              ) {
+                u.path.shift();
+                start.length = u.path.length;
+              }
               u.x = p.x;
               u.y = p.y;
               touched = true;
