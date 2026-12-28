@@ -64,10 +64,11 @@ export function scheduleMarch(
     groups.push(group);
   }
   // Each path avoids the starts of all later actors and the occupied final
-  // slots of all earlier actors. Only motion needs a time reservation.
+  // slots of all earlier actors. Their moving and waiting times vary.
   const occupancy = new Map<Agent, Point>(movers.map((u) => [u, u]));
   const paths = new Map<Agent, Agent["path"]>();
   const timeline: Sweep[][] = [];
+  const waiting: { at: Point; until: number }[] = [];
   const separation = 2 * field.radius + 0.001;
   const body = ({ x, y }: Point) => ({
     x,
@@ -95,7 +96,7 @@ export function scheduleMarch(
       );
     }
   }
-  let departure = 0;
+
   while (paths.size < movers.length) {
     for (const group of groups) {
       const unit = group.units.shift();
@@ -116,31 +117,59 @@ export function scheduleMarch(
       const trial = { ...unit, path: [...path] };
       const moves: Sweep[] = [];
       while (trial.path.length) {
-        if (departure + moves.length >= maxTicks) return false;
+        if (moves.length >= maxTicks) return false;
         const a = { x: trial.x, y: trial.y };
         field.step([trial], dt);
         const b = { x: trial.x, y: trial.y };
         if (!ground.clearLine(a, b) || !ground.valid(b)) return false;
         moves.push({ a, b });
       }
-      // Departures and arrivals must both remain in planning order. Then
-      // every prior route clears this unit while it waits, and this route
-      // clears their parked slots. Only concurrent sweeps remain to check.
-      departure = Math.max(departure, timeline.length - moves.length);
+      // A later route can start earlier or arrive first. Don't park until
+      // the last moving reservation across this slot has cleared.
+      let departure = 0;
+      for (let t = timeline.length - 1; t >= moves.length; t--) {
+        if (
+          timeline[t].some((other) => conflict(goal, goal, other, separation))
+        ) {
+          departure = t + 1 - moves.length;
+          break;
+        }
+      }
+      // A prior actor may still be waiting at its start. Store that interval
+      // just once and delay our first crossing until the actor can leave.
+      for (const { at, until } of waiting) {
+        const spot = { a: at, b: at };
+        for (let i = 0; i + departure < until && i < moves.length; i++) {
+          if (!conflict(moves[i].a, moves[i].b, spot, separation)) continue;
+          departure = until - i;
+          break;
+        }
+      }
+      // Try the last bottleneck first on each retry. One tick later, the
+      // same reservation meets the preceding step of this path. Still check
+      // every sweep before accepting a departure.
+      let hint = 0;
       search: for (; ; departure++) {
         if (departure + moves.length > maxTicks) return false;
-        for (let i = 0; i < moves.length; i++) {
+        for (let j = 0; j < moves.length; j++) {
+          const i = (hint + j) % moves.length;
           const reserved = timeline[departure + i];
           if (!reserved) continue;
           const { a, b } = moves[i];
           for (const other of reserved)
-            if (conflict(a, b, other, separation)) continue search;
+            if (conflict(a, b, other, separation)) {
+              hint = Math.max(i - 1, 0);
+              continue search;
+            }
         }
         break;
       }
+      if (departure) {
+        path[0].waitTicks = departure;
+        waiting.push({ at: unit, until: departure });
+      }
       for (let i = 0; i < moves.length; i++)
         (timeline[departure + i] ??= []).push(moves[i]);
-      if (departure) path[0].waitTicks = departure;
       paths.set(unit, path);
       occupancy.set(unit, goal);
     }
