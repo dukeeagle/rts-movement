@@ -282,7 +282,7 @@ export class Field {
     return this.smoothRoute(a, path);
   }
   // Stable spatial ordering keeps neighboring troops together across orders.
-  order(units: Agent[], at: Point, form: Formation, queue = false) {
+  order(units: Agent[], at: Point, form: Formation, queue = false, synchronize = false) {
     if (!units.length || !this.valid(at)) return false;
     const n = units.length,
       cols = Math.ceil(Math.sqrt(n * (form === "line" ? 0.24 : 1))),
@@ -350,10 +350,10 @@ export class Field {
     }
     // Equalise arrival time at the next rank, including the distance each
     // unit must walk around obstacles. A replacement order discards its pace.
-    const mixed =
-      sorted.some((u) => u.speed !== sorted[0].speed) &&
-      sorted.every((u) => u.speed > 0);
-    if (mixed) {
+    // Tight ranks can request a common arrival even at equal speeds, so a
+    // short inside route doesn't strand the outer file behind its own line.
+    const mixed = sorted.some((u) => u.speed !== sorted[0].speed);
+    if ((mixed || synchronize) && sorted.every((u) => u.speed > 0)) {
       const lengths = plans.map((path, i) => {
         let from = start(sorted[i]),
           total = 0;
