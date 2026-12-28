@@ -421,15 +421,17 @@ export class Field {
         (goal.y - start.y) * (incoming.y - other.y) <
       0;
     if (!opposite) {
-      // A pair in the same column can wind up facing back at one another
-      // after a push. Only advance past a waypoint already underfoot if
-      // each unit occupies the other's sample and the next is closer.
+      // Two units can crowd the same bend and turn toward each other.
+      // Once one has crossed the sample along the outgoing tangent, let
+      // it move on. Waiting for the next sample to be closer can deadlock
+      // both units between the two samples.
       const [corner, next] = u.path;
       const towards = other.path[0];
       if (
         distance(start, corner) >= this.radius ||
         distance(towards, u) >= 2 * this.radius ||
-        distance(start, next) >= distance(start, corner) ||
+        (corner.x - start.x) * (next.x - corner.x) +
+          (corner.y - start.y) * (next.y - corner.y) > 0 ||
         (corner.x - start.x) * (towards.x - other.x) +
           (corner.y - start.y) * (towards.y - other.y) >=
           0

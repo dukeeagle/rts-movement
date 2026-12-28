@@ -705,6 +705,34 @@ export function movementChecks(api, check) {
     },
   );
   check(
+    "shared-bend",
+    "Routing",
+    "Keep four abreast moving around a closed gate and preserve the next order",
+    () => {
+      const field = new Field(12, 12, [{ x: 0, y: 0, w: 0.58, h: 1.95 }]);
+      const rank = [-1.035, -0.345, 0.345, 1.035].map((y, id) => ({
+        id, x: -4.54, y, heading: 0, speed: 1.25, path: [],
+      }));
+      assert(field.order(rank, { x: 6, y: 0 }, "line"));
+      assert(field.order(rank, { x: 4, y: 0 }, "line", true));
+      const passed = new Set();
+      for (let tick = 0; tick < 780 && rank.some((u) => u.path.length); tick++) {
+        const before = rank.map(({ x, y }) => ({ x, y }));
+        field.step(rank, 1 / 60, true);
+        for (const u of rank) {
+          const prev = before[u.id];
+          assert(field.valid(u) && field.visible(prev, u));
+          assert(Math.hypot(u.x - prev.x, u.y - prev.y) <= u.speed / 60 + 1e-8);
+          for (const v of rank)
+            if (v.id < u.id) assert(Math.hypot(u.x - v.x, u.y - v.y) > 0.499);
+          if (Math.abs(u.x - 6) <= u.speed / 60) passed.add(u.id);
+        }
+      }
+      assert.equal(passed.size, rank.length);
+      assert(rank.every((u) => u.x === 4 && !u.path.length));
+    },
+  );
+  check(
     "occupied-corner",
     "Routing",
     "Detour around a stationary unit in a narrow gap and keep both orders",
