@@ -365,6 +365,10 @@ export function movementChecks(api, check) {
         traffic(6, 2.5),
         traffic(12, 2.5, false, 12),
         traffic(12, 2.5, false, 21),
+        // A diagonal exit wedged both files. A neighboring approach put a
+        // braking unit inside the post's clearance by a few millionths.
+        traffic(12, 2.5, false, 162),
+        traffic(12, 2.5, false, 152),
       ].join(". "),
   );
   function controller() {

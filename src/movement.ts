@@ -910,7 +910,8 @@ export class Field {
     if (distanceLeft < d) return;
     const nx = (goal.x - step.x) / distanceLeft;
     const ny = (goal.y - step.y) / distanceLeft;
-    let pressure = 0;
+    const horizontal = Math.abs(nx) > Math.abs(ny);
+    let pressure = 0, turn = false;
     for (const p of steps) {
       const other = p.order;
       if (
@@ -929,7 +930,7 @@ export class Field {
       const room = this.constrainedWidth(
         (step.x + p.x) / 2,
         (step.y + p.y) / 2,
-        Math.abs(nx) > Math.abs(ny),
+        horizontal,
         goal,
         other,
       );
@@ -946,13 +947,21 @@ export class Field {
         squeeze *=
           Math.min(1, (d + lookahead - gap) / lookahead) * ((2 * d) / room);
       }
-      pressure = Math.max(pressure, squeeze);
+      if (squeeze > pressure) {
+        pressure = squeeze;
+        turn = room > 2 * d;
+      }
       if (pressure === 1) break;
     }
     if (!pressure) return;
     const slide = 1.5 * step.budget * pressure;
-    const dx = a.x - step.x + ny * slide,
-      dy = a.y - step.y - nx * slide;
+    // During an exit turn the final rank may be well outside the gap.
+    // Keep the sidestep perpendicular to the passage. Sliding relative to
+    // the distant slot can push a front unit back into its own column.
+    const tx = turn ? (horizontal ? Math.sign(nx) : 0) : nx;
+    const ty = turn ? (horizontal ? 0 : Math.sign(ny)) : ny;
+    const dx = a.x - step.x + ty * slide,
+      dy = a.y - step.y - tx * slide;
     const scale = Math.min(1, step.budget / (length2D(dx, dy) || 1));
     const p = { x: step.x + dx * scale, y: step.y + dy * scale };
     if (
@@ -1036,6 +1045,12 @@ export class Field {
       const fraction = Math.max(0, 1 - excess / total);
       a.x = start.x + (a.x - start.x) * fraction;
       a.y = start.y + (a.y - start.y) * fraction;
+      // A grazing shortcut can pass within rounding tolerance of a
+      // corner. Braking must not leave a center inside the clearance box.
+      if (!this.valid(a)) {
+        a.x = start.x;
+        a.y = start.y;
+      }
     };
     for (let pass = 0; pass < slides + brakes; pass++) {
       const braking = pass >= slides;
