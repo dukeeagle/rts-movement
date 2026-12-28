@@ -264,7 +264,8 @@ export function movementChecks(api, check) {
         shape,
       ),
     );
-    if (reverse) {
+    if (reverse && split) squad.reverse();
+    else if (reverse) {
       const first = squad.splice(0, n).reverse();
       squad.reverse().unshift(...first);
     }
@@ -369,6 +370,9 @@ export function movementChecks(api, check) {
         // braking unit inside the post's clearance by a few millionths.
         traffic(12, 2.5, false, 162),
         traffic(12, 2.5, false, 152),
+        // A different roster order must not let both columns jam the post.
+        traffic(12, 2.5, true, 7),
+        traffic(12, 2.5, true, 1528844509),
       ].join(". "),
   );
   function controller() {

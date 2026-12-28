@@ -30,6 +30,7 @@ type Motion = Point & {
   goal: Waypoint | undefined;
   length: number;
   order?: Waypoint;
+  turnCenter?: Point;
   budget: number;
 };
 type Contact = { i: number; j: number; x: number; y: number; span: number };
@@ -70,6 +71,61 @@ export type Travel = (
   length: number,
   budget: number,
 ) => { distance: number; cost: number };
+
+// Each correction changes the next contact. At a contested exit, sweep
+// the formation with more files turning across oncoming traffic first.
+// Within each file, lead with the front rank. Only the contact solver's
+// working arrays change order, never the caller's roster.
+function crossingOrder(steps: Motion[], agents: Agent[]) {
+  const groups: { at: Point; crossing: number }[] = [];
+  const groupAt = (p: Point) =>
+    groups.find((g) => g.at.x === p.x && g.at.y === p.y);
+  for (const { turnCenter } of steps)
+    if (turnCenter && !groupAt(turnCenter))
+      groups.push({ at: turnCenter, crossing: 0 });
+
+  const files = [],
+    indices = [];
+  for (const [i, step] of steps.entries()) {
+    const slot = step.order,
+      center = slot?.destination;
+    if (!slot || !center || slot.march === "reserved") continue;
+    const group = groupAt(center);
+    if (!group) continue;
+    const dx = center.x - step.x,
+      dy = center.y - step.y;
+    const eastWest = Math.abs(dx) > Math.abs(dy);
+    const facing = Math.sign(eastWest ? dx : dy);
+    const x = center.x - slot.x,
+      y = center.y - slot.y;
+    // A negative offset lies on the far side of the passing lane.
+    const side = facing * (eastWest ? y : -x);
+    if (side < 0) group.crossing++;
+    files.push({
+      step,
+      actor: agents[i],
+      facing,
+      side,
+      group,
+      front: facing * (eastWest ? x : y),
+    });
+    indices.push(i);
+  }
+  files.sort(
+    (a, b) =>
+      b.group.crossing - a.group.crossing ||
+      a.side - b.side ||
+      a.front - b.front ||
+      b.facing - a.facing ||
+      a.actor.id - b.actor.id,
+  );
+  const ordered = agents.slice();
+  for (const [i, index] of indices.entries()) {
+    steps[index] = files[i].step;
+    ordered[index] = files[i].actor;
+  }
+  return ordered;
+}
 
 export class Field {
   declare travel?: Travel;
@@ -955,6 +1011,8 @@ export class Field {
       // can make contact in the next two ticks. Ramp up continuously so
       // a sidestep doesn't snap back as soon as bodies stop touching.
       if (room > 2 * d) {
+        step.turnCenter = goal.destination;
+        p.turnCenter = other.destination;
         const lookahead = 2 * (step.budget + p.budget);
         if (!lookahead || side < -d) continue;
         const gap = length2D(dx, dy);
@@ -1219,6 +1277,14 @@ export class Field {
           a = agents[i];
         start.budget = limits?.get(a) ?? start.budget;
         start.order = a.path.find(endpoint);
+      }
+      for (let i = 0; i < agents.length; i++)
+        if (before[i].order?.destination)
+          this.makeRoom(agents[i], before[i], before);
+      if (before.some((s) => s.turnCenter))
+        agents = crossingOrder(before, agents);
+      for (let i = 0; i < agents.length; i++) {
+        const start = before[i];
         for (let j = 0; j < i; j++) {
           const other = before[j];
           if (!start.goal && !other.goal) continue;
@@ -1230,9 +1296,6 @@ export class Field {
           if (span <= reach) pairs.push({ i, j, x, y, span });
         }
       }
-      for (let i = 0; i < agents.length; i++)
-        if (before[i].order?.destination)
-          this.makeRoom(agents[i], before[i], before);
       for (let pass = 0; pass < 5; pass++) {
         let touched = false;
         for (const { i, j } of pairs) {
