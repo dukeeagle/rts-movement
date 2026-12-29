@@ -27,6 +27,7 @@ const ids = {
   zoomOut: "ZOOM_OUT2",
   zoomReset: "RESET_ZOOM",
   grid: "TOGGLE_VISUAL_GRID",
+  signal: "FLARE",
   pause: "PAUSE_GAME",
   faster: "SPEED_UP",
   slower: "SPEED_DOWN",

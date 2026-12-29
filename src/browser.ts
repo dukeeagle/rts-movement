@@ -131,7 +131,7 @@ export function bindControls(
       stopEdge();
       if (down.right && !down.drag) c.right(down, e.shiftKey);
       if (!down.pan) {
-        if (down.drag && c.mode !== "place") {
+        if (down.drag && c.mode !== "place" && c.mode !== "signal") {
           previous = null;
           c.box(cam.screen(down.anchor), p, e.shiftKey);
         } else {
@@ -157,7 +157,7 @@ export function bindControls(
             c.selectType(id, e.shiftKey);
             previous = null;
           } else {
-            previous = id === null ? null : { id, time: e.timeStamp };
+            previous = id === null || c.mode !== "normal" ? null : { id, time: e.timeStamp };
             c.click(p, id, e.shiftKey);
           }
         }

@@ -1,4 +1,4 @@
-import { bindMap, drawMap } from "../ui/minimap.js";
+import { bindMap, drawMap, drawSignal } from "../ui/minimap.js";
 import {
   squadLabels,
   regroup,
@@ -59,7 +59,15 @@ function resize() {
   ctx.setTransform(d, 0, 0, d, 0, 0);
   resetView();
 }
+let signal;
 function order(o) {
+  if (o.kind === "signal") {
+    const p = ground(o.at);
+    if (Math.abs(p.x) > 17 || Math.abs(p.y) > 14) return note("Choose a point inside the map");
+    signal = { point: o.at, start: performance.now() };
+    dirty = true;
+    return;
+  }
   const ids = new Set(o.ids),
     members = units.filter((a) => ids.has(a.id));
 
@@ -139,6 +147,7 @@ function start(n) {
   room = rooms[index];
   finished = false;
   markers = [];
+  signal = undefined;
 
   units = spawn(room.n);
   for (const u of units) {
@@ -198,9 +207,13 @@ function center(p) {
   cam.y = q.y;
   dirty = true;
 }
-bindMap(map.canvas, canvas, 17, 14, center);
+bindMap(map.canvas, canvas, 17, 14, center, (p) => ctrl.signalAt(tile(p)));
 function command(action) {
   switch (action) {
+    case "signal":
+      ctrl.mode = ctrl.mode === "signal" ? "normal" : "signal";
+      if (ctrl.mode === "signal") note("Mark the ground or minimap");
+      break;
     case "select":
       ctrl.army("all");
       break;
@@ -297,7 +310,7 @@ function draw() {
   showText("activity", status.join(" · "));
   const p = input.mouse,
     d = input.down;
-  const boxing = d?.drag && p && !d.pan;
+  const boxing = d?.drag && p && !d.pan && ctrl.mode !== "signal";
   const { selected, preview } = ctrl.selectionView(
     boxing ? d : null,
     p,
@@ -308,7 +321,7 @@ function draw() {
     ? "grabbing"
     : input.grab
       ? "grab"
-      : hovered !== null
+      : ctrl.mode === "signal" ? "crosshair" : hovered !== null
         ? "pointer"
         : "";
   if (hovered !== null && !selected.has(hovered)) preview.add(hovered);
@@ -340,6 +353,19 @@ function draw() {
     walls: room.walls,
     goals: room.goals,
   });
+  map.canvas.style.cursor = ctrl.mode === "signal" ? "crosshair" : "";
+  if (signal) {
+    const p = ground(signal.point);
+    const age = (performance.now() - signal.start) / 2400;
+    drawSignal(ctx, cam.screen(signal.point), age, "#164aa8", 1.7);
+    map.save();
+    map.setTransform(1, 0, 0, 1, 0, 0);
+    drawSignal(map, {
+      x: (p.x / 34 + 0.5) * map.canvas.width,
+      y: (p.y / 28 + 0.5) * map.canvas.height,
+    }, age, "#164aa8", map.canvas.width / 160);
+    map.restore();
+  }
   showText("count", String(selected.size + (boxing ? preview.size : 0)));
   showText("countLabel", boxing ? "preview" : "selected");
   groupCounts(ctrl);
@@ -437,8 +463,10 @@ function frame(t) {
     cam.x !== x ||
     cam.y !== y ||
     cam.zoom !== zoom ||
+    signal ||
     markers.length
   ) {
+    if (signal && t - signal.start >= 2400) signal = undefined;
     markers = markers.filter((m) => t - m.t < 650);
 
     draw();

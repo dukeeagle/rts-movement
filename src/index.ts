@@ -97,7 +97,7 @@ export type Entity = Point & {
   type?: string;
 };
 export type Order = {
-  kind: "move" | "build" | "stop" | "train";
+  kind: "move" | "build" | "stop" | "train" | "signal";
   ids: number[];
   queue: boolean;
   at?: Point;
@@ -106,7 +106,7 @@ type Modifiers = { shift?: boolean; ctrl?: boolean };
 export class RTSController {
   selected = new Set<number>();
   groups = new Map<number, number[]>();
-  mode: "normal" | "build" | "place" | "target" = "normal";
+  mode: "normal" | "build" | "place" | "target" | "signal" = "normal";
   private lastGroup = -1;
   private lastTime = -Infinity;
   constructor(
@@ -179,7 +179,19 @@ export class RTSController {
       add,
     );
   }
+  /** A point signal has no actors and leaves selection and orders intact.
+   * The minimap can supply its own projected position to the same handler. */
+  signalAt(point: Point) {
+    if (this.mode !== "signal") return false;
+    this.mode = "normal";
+    this.order({ kind: "signal", ids: [], queue: false, at: point });
+    return true;
+  }
   click(at: Point, hit: number | null, shift = false) {
+    if (this.mode === "signal") {
+      this.signalAt(this.camera.world(at));
+      return;
+    }
     if (this.mode === "place") {
       const ids = this.selection()
         .filter((e) => e.role === "worker")

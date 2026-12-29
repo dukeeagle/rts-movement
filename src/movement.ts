@@ -22,6 +22,8 @@ export type Agent = Point & {
     blockedTicks?: number;
     /** A wall bend was inserted before this pursuit sample after contact. */
     repairedBend?: Point;
+    /** Last short lateral step on this pursuit leg, for contact recovery. */
+    slip?: -1 | 1;
     /** Preserve the current flank when a close approach has to detour. */
     pursuit?: "direct" | "detour";
   })[];
@@ -40,6 +42,7 @@ type Motion = Point & {
   length: number;
   order?: Waypoint;
   turnCenter?: Point;
+  crowded?: boolean;
   budget: number;
 };
 type Contact = { i: number; j: number; x: number; y: number; span: number };
@@ -51,6 +54,23 @@ const column = (p?: Waypoint) =>
     ? p.destination
     : undefined;
 const distance = (a: Point, b: Point) => length2D(a.x - b.x, a.y - b.y);
+// A crowded pursuer can alternate left/right across a blocked curve
+// sample. Track only sideways motion within one body width, excluding
+// full strides, near-stops and the approach to the final destination.
+function lateralStep(s: Motion, a: Agent, diameter: number) {
+  const goal = s.goal;
+  if (!goal || !s.crowded || endpoint(goal) || distance(s, goal) > diameter)
+    return 0;
+  const x = a.x - s.x,
+    y = a.y - s.y;
+  const d = length2D(x, y);
+  if (d > s.budget / 2 || d < s.budget * 0.1) return 0;
+  const dx = goal.x - s.x,
+    dy = goal.y - s.y;
+  const side = x * dy - y * dx;
+  if (Math.abs(side) <= 4 * Math.abs(x * dx + y * dy)) return 0;
+  return side < 0 ? -1 : 1;
+}
 export const inside = (p: Point, r: Rect) =>
   Math.abs(p.x - r.x) < r.w / 2 && Math.abs(p.y - r.y) < r.h / 2;
 const clamp = (x: number, h: number) => Math.max(-h, Math.min(h, x));
@@ -1083,8 +1103,9 @@ export class Field {
     start: Point,
     blocker: Agent,
     agents: readonly Agent[],
-    contact: "parked" | "arriving" | "blocked",
+    mode: "parked" | "arriving" | "blocked" | "formation",
   ) {
+    const contact = mode === "formation" ? "blocked" : mode;
     const next = u.path[0];
     // Two approaching neighbors can balance on the same bend. If one has
     // almost finished, route the other around its landing spot.
@@ -1104,13 +1125,11 @@ export class Field {
           0)
     )
       return false;
-    const end =
-      u.path.length === 1
-        ? 0
-        : u.path.findIndex(endpoint);
+    const end = u.path.length === 1 ? 0 : u.path.findIndex(endpoint);
     if (end < 0) return false;
     const goal = u.path[end];
-    if (contact !== "parked" && goal.destination) return false;
+    if (mode !== "parked" && mode !== "formation" && goal.destination)
+      return false;
     const d = this.radius * 2;
     const coversGoal = (p: Point) =>
       Math.max(Math.abs(goal.x - p.x), Math.abs(goal.y - p.y)) < d &&
@@ -1206,9 +1225,10 @@ export class Field {
     // progress again on every contact.
     if (leg.length && end > 0 && distance(leg[0], next) < 1e-6) return false;
     if (!leg.length && end === 0 && !goal.destination) return false;
-    if (leg.length && goal.pursuit)
+    if (leg.length && goal.pursuit) {
       u.path[end] = { ...goal, routed: true, pursuit: "detour" };
-    else if (!goal.destination && !goal.routed)
+      delete u.path[end].slip;
+    } else if (!goal.destination && !goal.routed)
       u.path[end] = { ...goal, routed: true };
     u.path.splice(
       0,
@@ -1271,7 +1291,20 @@ export class Field {
     // A near entry can already be within one stride, but the next
     // file pins us against the post. Step along the outside face to
     // give it room to pass, keeping our original entry and exit.
-    if (distance(a, entry) <= stride) {
+    // A previous correction may already have projected the bend onto
+    // this same face. If still pinned outside the lane, projecting it
+    // again cannot help. Limit the step to the mouth of the passage.
+    const gap = distance(a, entry);
+    if (
+      gap <= stride ||
+      (gap >= this.radius &&
+        gap <= d &&
+        distance(entry, via) < cornerMargin &&
+        agents.some(
+          (b) =>
+            b !== a && b.path[0]?.laneHalfWidth && distance(a, b) < d + 1e-6,
+        ))
+    ) {
       const side = {
         x: dy ? a.x + Math.sign(a.x - entry.x) * (d + cornerMargin) : via.x,
         y: dx ? a.y + Math.sign(a.y - entry.y) * (d + cornerMargin) : via.y,
@@ -1290,18 +1323,28 @@ export class Field {
     }
     if (this.valid(via) && this.visible(a, via) && this.visible(via, exit))
       a.path[0] = { ...entry, ...via };
+    // A curved approach can press on the same turn without a lane
+    // marker. Yield only touching followers in this formation when
+    // the lead is ready to finish the bend.
+    const center =
+      distance(a, via) <= stride
+        ? a.path.find(endpoint)?.destination
+        : undefined;
     for (const b of agents) {
       const [turn, next] = b.path;
       if (
         b === a ||
-        !turn?.laneHalfWidth ||
+        !turn ||
         turn.waitTicks ||
-        next?.x !== exit.x ||
-        next.y !== exit.y ||
         (b.x - a.x) * dx + (b.y - a.y) * dy >= 0 ||
         distance(a, b) > d + 1e-6
       )
         continue;
+      if (!turn.laneHalfWidth || next?.x !== exit.x || next.y !== exit.y) {
+        if (!center || endpoint(turn) || turn.march) continue;
+        const other = b.path.find(endpoint)?.destination;
+        if (other?.x !== center.x || other.y !== center.y) continue;
+      }
       turn.waitTicks = Math.ceil(d / stride);
     }
   }
@@ -1311,6 +1354,35 @@ export class Field {
       d = 2 * this.radius;
     if (!step || (a.path.length === 1 && distance(a, head) <= d)) return;
     if (head.laneHalfWidth) return this.clearEntry(a, step, agents);
+    // Near the end of a move, a teammate may spend the whole approach
+    // balancing against us. Route around that body only after two body
+    // lengths of denied motion. Never redirect a reserved or paced leg.
+    const center = head.destination;
+    if (center) {
+      if (a.path.length !== 1 || head.pace || head.march || head.contactPace)
+        return;
+      const ticks = (head.blockedTicks ?? 0) + 1;
+      if (ticks * step < 2 * d) {
+        head.blockedTicks = ticks;
+        return;
+      }
+      delete head.blockedTicks;
+      for (const b of agents) {
+        if (a === b || distance(a, b) > d + 1e-6) continue;
+        const other = b.path.find(endpoint);
+        if (
+          other?.destination?.x === center.x &&
+          other.destination.y === center.y &&
+          !other.march &&
+          !other.pace &&
+          !other.contactPace &&
+          !b.path[0].waitTicks &&
+          this.detour(a, a, b, agents, "formation")
+        )
+          return;
+      }
+      return;
+    }
     if (a.path.length > 1 && !a.path.find(endpoint)?.routed) return;
     // A stalled rider can rest just outside exact contact between two
     // parked bodies. At opposing bends only the higher ID steps aside.
@@ -1519,7 +1591,10 @@ export class Field {
           start.goal.repairedBend &&
           start.goal === a.path[0] &&
           distance(start, p) <= start.budget / 2 &&
-          distance(p, start.goal.repairedBend) <= start.budget;
+          distance(p, start.goal.repairedBend) <= start.budget &&
+          (p.x - start.x) * (start.goal.repairedBend.x - start.x) +
+            (p.y - start.y) * (start.goal.repairedBend.y - start.y) >
+            0;
         if (
           this.valid(p) &&
           this.visible(start, p) &&
@@ -1572,8 +1647,9 @@ export class Field {
             s = steps[i];
           if (!s.goal || s.order?.destination) continue;
           if (
+            (s.order?.slip && s.order.slip * lateralStep(s, a, d) < 0) ||
             (a.x - s.x) * (s.goal.x - s.x) + (a.y - s.y) * (s.goal.y - s.y) <
-            -1e-10
+              -1e-10
           ) {
             a.x = s.x;
             a.y = s.y;
@@ -2012,6 +2088,7 @@ export class Field {
               // A sample inside the other body is unreachable. A fixed
               // sideways kick would oscillate across it every tick.
               const free = Math.max(0, distance(start.goal, other) - diameter);
+              if (!free && start.order?.pursuit) start.crowded = true;
               let slide =
                 sign *
                 (Math.abs(cross) < 1e-6 ? 1 : Math.sign(cross)) *
@@ -2119,12 +2196,23 @@ export class Field {
           distance(s, a) <= Math.min(facingTolerance, s.budget / 2)
         )
           a.heading = s.heading;
+        if (s.order?.pursuit) {
+          const side = lateralStep(s, a, diameter);
+          if (side) s.order.slip = side;
+          else if (s.order.slip) delete s.order.slip;
+        }
         // A contact can brake us before we actually reach a curve sample.
         // Advancing to the next one then reconstructing this bend on every
         // other tick reverses the walk against the same obstacle.
         if (
           s.goal &&
-          s.length > a.path.length &&
+          // The contact solver can advance past an entry before
+          // separation brakes the unit. Keep it if the exit stays hidden.
+          (s.length > a.path.length ||
+            (s.goal.laneHalfWidth &&
+              s.goal !== a.path[0] &&
+              distance(a, s.goal) <= s.budget &&
+              distance(s, a) < 1e-6)) &&
           ((distance(a, s.goal) >
             s.budget + (endpoint(s.goal) ? 1e-7 : bendTolerance) &&
             !this.enteredLane(a, s)) ||
@@ -2156,6 +2244,9 @@ export class Field {
                 distance(a, s.order ?? a.path.at(-1)!) < 2 * diameter))
           )
             this.recoverContact(a, agents, s.budget);
+          else if (s.goal.blockedTicks) delete s.goal.blockedTicks;
+        } else if (!rule && s.goal?.destination && s.goal === a.path[0]) {
+          if (distance(s, a) < 1e-6) this.recoverContact(a, agents, s.budget);
           else if (s.goal.blockedTicks) delete s.goal.blockedTicks;
         }
         // The file behind can push us past several samples of a curve.

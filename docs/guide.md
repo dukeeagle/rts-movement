@@ -18,7 +18,8 @@ Open Controls or press F9. Search by command or chord, then click a primary or a
 - Ctrl+comma selects the army. Alt+comma selects troops in view. Space centers the selection. Backspace swaps with the previous keyboard view.
 - Ctrl+1 through Ctrl+0 save groups 1–10. Add Alt for 11–20. Shift appends. Ctrl+Shift centers, using F10 in place of 0 for groups 10 and 20. U removes selected troops from groups.
 - F3 pauses. Numpad plus and minus change simulation speed. Alt+Shift+G toggles the grid.
-- Training shortcuts include A, F, Shift+R, Escape and ?. These are sandbox additions. Run `bun verify-keys.mjs < /path/to/hotkeys.json` after building to compare all 106 shared bindings with the installed definitive profile. This verifies the chords only.
+- Press Alt+F and click the ground or minimap to mark a location. Escape or a right-click cancels. The training room shows the signal locally.
+- Training shortcuts include A, F, Shift+R, Escape and ?. These are sandbox additions. Run `bun verify-keys.mjs < /path/to/hotkeys.json` after building to compare all 107 shared bindings with the installed definitive profile. This verifies the chords only.
 
 Shift-click toggles one unit. Shift-drag adds a rectangle. Shift-right-click queues another destination. Double-tap a saved number to center. Shift plus a number appends to a group. The desktop dock exposes the first five of 20 groups. Z, X, C and V select line, box, staggered and flank formations and replace previous routes. G stops, Shift+R resets, F restores the view. Gold highlights show hovered units and the live box preview. Mint highlights show confirmed selections. Shift-drag keeps the current group lit and previews additions. The count includes each unit once.
 

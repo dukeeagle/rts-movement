@@ -38,6 +38,7 @@ add("Camera", [
   ["grid", "Tile grid", "Alt+Shift+KeyG"],
 ]);
 add("Game", [
+  ["signal", "Signal allies", "Alt+KeyF"],
   ["pause", "Pause or resume", "F3"],
   ["faster", "Speed up", "NumpadAdd"],
   ["slower", "Slow down", "NumpadSubtract"],

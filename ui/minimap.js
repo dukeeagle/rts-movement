@@ -1,9 +1,9 @@
-export function bindMap(map, canvas, w, h, center) {
-  function pan(e) {
+export function bindMap(map, canvas, w, h, center, takePoint) {
+  function point(e) {
     const r = map.getBoundingClientRect();
     const padding =
       map.clientLeft + parseFloat(getComputedStyle(map).paddingLeft);
-    center({
+    return {
       x:
         ((e.clientX - r.left - padding) / (r.width - 2 * padding) - 0.5) *
         2 *
@@ -12,18 +12,63 @@ export function bindMap(map, canvas, w, h, center) {
         ((e.clientY - r.top - padding) / (r.height - 2 * padding) - 0.5) *
         2 *
         h,
-    });
+    };
   }
   map.onpointerdown = (e) => {
     if (!e.isPrimary || e.button !== 0) return;
-    map.setPointerCapture(e.pointerId);
     canvas.focus({ preventScroll: true });
-    pan(e);
+    const at = point(e);
+    if (takePoint?.(at)) {
+      // Touch pointers can arrive with implicit capture. Consuming a
+      // signal must never turn the rest of the gesture into a camera pan.
+      if (map.hasPointerCapture(e.pointerId)) map.releasePointerCapture(e.pointerId);
+      return;
+    }
+    map.setPointerCapture(e.pointerId);
+    center(at);
   };
   map.onpointermove = (e) => {
-    if (map.hasPointerCapture(e.pointerId) && e.buttons === 1) pan(e);
+    if (map.hasPointerCapture(e.pointerId) && e.buttons === 1) center(point(e));
   };
 }
+// A short pulse stays legible over dark fog and pale ground. The host
+// supplies progress in [0,1), so paused playback keeps the signal still.
+export function drawSignal(c, p, age, tint, scale = 1) {
+  if (age >= 1 || age < 0) return;
+  c.save();
+  c.translate(p.x, p.y);
+  c.scale(scale, scale);
+  c.lineJoin = "round";
+  c.lineCap = "round";
+  const opacity = Math.min(1, (1 - age) * 5);
+  function outline(width) {
+    c.strokeStyle = "#28180c";
+    c.lineWidth = width + 1.7;
+    c.stroke();
+    c.strokeStyle = "#ffea95";
+    c.lineWidth = width;
+    c.stroke();
+  }
+  const pulse = (age * 3) % 1;
+  c.globalAlpha = opacity * (1 - pulse);
+  c.beginPath();
+  c.arc(0, 0, 4 + 13 * pulse, 0, Math.PI * 2);
+  outline(1.4);
+  c.globalAlpha = opacity;
+  c.beginPath();
+  c.moveTo(0, 0);
+  c.lineTo(-5, -7);
+  c.lineTo(0, -12);
+  c.lineTo(5, -7);
+  c.closePath();
+  c.fillStyle = tint;
+  c.fill();
+  outline(1.35);
+  c.fillStyle = "#fff8cd";
+  c.fillRect(-1, -9, 2, 4);
+  c.restore();
+}
+
 export function drawMap(
   map,
   cam,

@@ -21,7 +21,7 @@ Drag a box around the squad. Units turn gold as the box reaches them and green w
 - **Comma** jumps to the next idle unit. **Alt + P** marks them all.
 - **Middle-drag** or **right-drag** to pan. Scroll to zoom. **Space** centers your selection.
 
-Open **Controls → View** to adjust arrow and edge speed or widen the edge zone. Use **Keyboard** to remap the keys. The demo includes 106 shortcuts checked against the Definitive Edition defaults.
+Open **Controls → View** to adjust arrow and edge speed or widen the edge zone. Use **Keyboard** to remap the keys. The demo includes 107 shortcuts checked against the Definitive Edition defaults.
 
 ## Move a squad
 

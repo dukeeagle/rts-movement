@@ -584,8 +584,9 @@ export function movementChecks(api, check) {
     "Resolve each local shortcut to a unique action",
     () => {
       const byCode = new Map(definitiveBindings.map((b) => [b.code, b.id]));
-      assert.equal(new Set(byCode.values()).size, 106);
-      assert.equal(definitiveBindings.length, 106);
+      assert.equal(new Set(byCode.values()).size, definitiveBindings.length);
+      assert.equal(byCode.size, definitiveBindings.length);
+      assert.equal(byCode.get(chord({ code: "KeyF", altKey: true })), "signal");
       assert.equal(
         byCode.get(chord({ code: "Digit1", ctrlKey: true, altKey: true })),
         "save11",
