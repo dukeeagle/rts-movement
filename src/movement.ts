@@ -217,9 +217,10 @@ function passageBetween(
     return;
 
   // Each post already includes one radius. Leave turning room for
-  // one body. At five or more body widths, local steering suffices.
+  // one body. Until the opening carries three files per direction,
+  // an odd center lane still leaves a pair of contested turns.
   const room = hi - lo;
-  if (room < 2 * d || room >= 4 * d) return;
+  if (room < 2 * d || room >= 5 * d) return;
   // Keep the original approach if a center file can walk straight
   // out. Split wings need the lanes when every file has to turn.
   const turns = ({ slot }: FileMember) => slot[y] < lo || slot[y] > hi;

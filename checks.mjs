@@ -356,6 +356,31 @@ export function movementChecks(api, check) {
     () => traffic(6, 0),
   );
   check(
+    "singleFile",
+    "Routing",
+    "Distinguish a mandatory one-body passage from a bypass, a closed wall and a wider lane",
+    () => {
+      for (const swap of [false, true]) {
+        function gap(width, span = 6) {
+          const walls = [-1,1].map(sign => {
+            const offset = sign * (span + width/2) / 2;
+            const length = span - width/2;
+            return swap ? {x:offset, y:0, w:length, h:1} : {x:0, y:offset, w:1, h:length};
+          });
+          return api.singleFilePassages(new Field(6,6,walls));
+        }
+        const lane = gap(.7);
+        assert.equal(lane.length, 1);
+        assert.equal(lane[0].x, swap ? "y" : "x");
+        assert(Math.abs(lane[0].room - .2) < 1e-8);
+        assert.equal(gap(.4).length, 0);
+        assert.equal(gap(.7, 4).length, 0);
+        assert.equal(gap(1).length, 0);
+      }
+      return "Eight geometries at the same unit radius";
+    },
+  );
+  check(
     "opposing",
     "Routing",
     "Measure opposing traffic through gates from 1.5 to 2.5 tiles",

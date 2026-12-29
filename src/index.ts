@@ -1,3 +1,4 @@
+export * from "./passages.js";
 export * from "./geometry.js";
 export * from "./movement.js";
 export * from "./march.js";
