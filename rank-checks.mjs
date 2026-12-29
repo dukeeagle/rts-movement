@@ -171,6 +171,30 @@ function checkContactRecovery(Field) {
   assert.deepEqual([b.x, b.y, b.path], [second.x, second.y, []]);
   assert.deepEqual([c.x, c.y], [-1.148, -0.788]);
 
+  // The goal fits diagonally outside the sentry's circle but lies
+  // inside the square used by the temporary routing field.
+  const sentry = unit(1, -1.148, -0.7884);
+  const courier = unit(2, -1.0802, -0.293);
+  const landing = { x: -0.799, y: -1.208 };
+  courier.path = yard.route(courier, landing);
+  run(yard, [sentry, courier], 180);
+  assert.deepEqual([courier.x, courier.y, courier.path], [landing.x, landing.y, []]);
+  assert.deepEqual([sentry.x, sentry.y], [-1.148, -0.7884]);
+
+  // A following rank presses the leader into a sentry at the corner.
+  // Braking the entire step leaves all four walking in place.
+  const post = unit(1, 1.1, 1.304);
+  const line = [
+    [1.026, 0.809], [0.951, 0.314], [0.949, -0.19], [0.903, -0.691],
+  ].map(([x, y], i) => unit(i + 2, x, y, 1.25));
+  const lane = new Field(20, 20, wall);
+  assert(lane.order(line, { x: -8, y: 9.7 }, "staggered"));
+  const slots = line.map(u => [u.path.at(-1).x, u.path.at(-1).y]);
+  run(lane, [post, ...line], 1100);
+  assert.deepEqual(line.map(u => [u.x, u.y]), slots);
+  assert(line.every(u => !u.path.length));
+  assert.deepEqual([post.x, post.y], [1.1, 1.304]);
+
   // The ordinary corner margin is wider than this alley's spare clearance.
   // Reducing the gap below one body width really does close the exit.
   for (const width of [0.5002, 0.49]) {

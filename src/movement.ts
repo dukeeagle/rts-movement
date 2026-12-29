@@ -789,7 +789,8 @@ export class Field {
     if (contact !== "parked" && goal.destination) return false;
     const d = this.radius * 2;
     const coversGoal = (p: Point) =>
-      Math.max(Math.abs(goal.x - p.x), Math.abs(goal.y - p.y)) < d;
+      Math.max(Math.abs(goal.x - p.x), Math.abs(goal.y - p.y)) < d &&
+      (contact !== "blocked" || distance(goal, p) < d);
     if (coversGoal(blocker)) return false;
 
     const remaining = distance(start, goal);
@@ -852,7 +853,14 @@ export class Field {
     );
     const via = this.leaveContact(start, obstacles, field);
     if (!via) return false;
-    let leg = field.route(via, goal);
+    // A worker can legally stand diagonally beside another body even
+    // inside its square planning margin. Reverse the same visible exit on
+    // arrival, leaving the last step to the original, circular contact.
+    const approach = contact === "blocked"
+      ? this.leaveContact(goal, obstacles, field)
+      : goal;
+    if (!approach) return false;
+    let leg = field.route(via, approach);
     // A parked unit can leave a valid passage narrower than the usual
     // corner margin. Try the exact clearance faces on a blocked retry.
     if (!leg.length && contact === "blocked") {
@@ -864,11 +872,12 @@ export class Field {
           }
       // Cached visibility rows were sized for the original corner count.
       field.edges = [];
-      leg = field.route(via, goal);
+      leg = field.route(via, approach);
     }
     if (!leg.length) return false;
     if (via !== start) leg.unshift(via);
     leg.pop(); // Keep the exact endpoint and all queued orders.
+    if (approach !== goal) leg.push(approach);
     // Replacing a route with the same first step would cancel this tick's
     // progress again on every contact.
     if (leg.length && end > 0 && distance(leg[0], next) < 1e-6) return false;
@@ -1103,9 +1112,11 @@ export class Field {
         if (file) return;
       }
       if (approach <= 0) return;
-      if (file && excess < start.budget) {
-        // Let a file at a post keep its tangential motion. Only cancel
-        // the closing component. Resolve pressure back through the ranks.
+      // Keep tangential motion at a post, including a stationary unit
+      // blocking the head of a commanded formation. Only the inward
+      // movement needs braking. Pass that pressure back through the ranks.
+      const parked = start.order?.destination && !steps[j].goal;
+      if ((file || parked) && excess < start.budget) {
         brakes = 2 * slides;
         const amount = approach * Math.min(1, excess / total);
         const p = { x: a.x + nx * amount, y: a.y + ny * amount };
