@@ -1309,6 +1309,19 @@ export class Field {
     }
   }
 
+  // A sideways shove can leave a file past the entry yet over a stride
+  // away from it. Walking back to that sample repeats the same collision.
+  // Keep the outgoing leg when the miss is chiefly sideways and clear.
+  private enteredLane(a: Agent, s: Motion) {
+    const entry = s.goal, exit = a.path[0];
+    if (!entry?.pace || !exit?.pace || endpoint(entry) || endpoint(exit) ||
+        !s.order?.contactPace || s.order.pace || s.order.march) return false;
+    const dx = exit.x - entry.x, dy = exit.y - entry.y;
+    const x = a.x - entry.x, y = a.y - entry.y;
+    const along = x * dx + y * dy;
+    return along >= 0 && Math.abs(x * dy - y * dx) > along && this.visible(a, exit);
+  }
+
   // A push at a wall can leave the next bend hidden. Repair just that
   // segment and preserve the destination, queue and pace on the safe side.
   private repairBend(a: Agent, agents: Agent[]) {
@@ -1683,7 +1696,7 @@ export class Field {
         if (
           s.goal &&
           s.length > a.path.length &&
-          (distance(a, s.goal) > s.budget + 0.001 ||
+          ((distance(a, s.goal) > s.budget + 0.001 && !this.enteredLane(a, s)) ||
             (s.order?.pursuit &&
               !endpoint(s.goal) &&
               a.path.length &&

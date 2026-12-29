@@ -226,13 +226,13 @@ export function movementChecks(api, check) {
   // Both squads use contact resolution. Time starts when orders issue,
   // and arrival requires ten ticks within half a radius of the exact slot.
   function traffic(n, gap, reverse = false, splitSeed, options = {}) {
-    const { spacing = 0.72, jitter = 0.08, width = 1, returnSpeed = 3 } = options;
+    const { spacing = 0.72, jitter = 0.08, width = 1, returnSpeed = 3, shift = 0 } = options;
     const pace = Math.min(3, returnSpeed) / 3;
     const split = splitSeed !== undefined;
     let rng = splitSeed;
     const walls = gap
       ? [-1, 1].map((i) => ({
-          x: 0,
+          x: shift,
           y: i * (4 + gap / 4),
           w: split ? width : 2.5,
           h: 8 - gap / 2,
@@ -373,6 +373,8 @@ export function movementChecks(api, check) {
         // Four deep files can seal both exits during the turn.
         traffic(18, 2.25, false, 34),
         traffic(18, 2.49, true, 34),
+        // A push beyond the entry used to send a file back to the post.
+        traffic(18, 2.2, false, 956, { spacing: 0.61, width: 0.5, shift: -0.5 }),
         // Four lanes fit at the posts but do not leave room for the slower
         // file to turn. Measuring swept distance catches the overlap.
         ...[[2.04, 28], [2.08, 70]].map(([gap, seed]) =>
