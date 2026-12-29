@@ -18,6 +18,8 @@ export type Agent = Point & {
     routed?: boolean;
     /** Consecutive blocked steps on this sample, for save/replay. */
     blockedTicks?: number;
+    /** Preserve the current flank when a close approach has to detour. */
+    pursuit?: "direct" | "detour";
   })[];
   speed: number;
   heading: number;
@@ -25,6 +27,7 @@ export type Agent = Point & {
 // The visibility graph allows corner grazing. A contact projection must
 // also leave the outgoing leg clear for every intermediate tick.
 const grazing = 0.00001;
+const cornerMargin = 0.015;
 type Waypoint = Agent["path"][number];
 type Motion = Point & {
   goal: Waypoint | undefined;
@@ -127,6 +130,113 @@ function crossingOrder(steps: Motion[], agents: Agent[]) {
   return ordered;
 }
 
+type FileMember = { unit: Agent; end: number; slot: Waypoint };
+type FileGroup = { at: Point; units: FileMember[]; bends: boolean };
+
+function turningFiles(agents: Agent[]) {
+  const byGoal = new Map<string, FileGroup>();
+  for (const unit of agents) {
+    const head = unit.path[0];
+    if (!head?.contactPace || head.pace || !unit.speed) continue;
+    const end = unit.path.findIndex(endpoint),
+      slot = unit.path[end];
+    if (!slot?.destination || !slot.contactPace) continue;
+    // Explicit waits, synchronized speeds and reservations stay intact.
+    let fixed = false;
+    for (let j = 0; j <= end; j++) {
+      const step = unit.path[j];
+      if (step.march || step.waitTicks || step.pace) {
+        fixed = true;
+        break;
+      }
+    }
+    if (fixed) continue;
+    const at = slot.destination;
+    const key = at.x + "/" + at.y;
+    let group = byGoal.get(key);
+    if (!group) {
+      group = { at, units: [], bends: false };
+      byGoal.set(key, group);
+    }
+    group.units.push({ unit, end, slot });
+    if (end > 0) group.bends = true;
+  }
+  if (byGoal.size < 2) return [];
+  const groups = [...byGoal.values()].filter(
+    (g) => g.bends && g.units.length >= 2,
+  );
+  return groups.sort((a, b) => a.at.x - b.at.x || a.at.y - b.at.y);
+}
+
+// Return the two sides of a shared passage, oriented along the travel axis.
+// The near group heads toward the positive end of that axis.
+function passageBetween(
+  posts: readonly Rect[],
+  f: FileGroup,
+  b: FileGroup,
+  d: number,
+) {
+  const across = Math.abs(f.at.x - b.at.x) > Math.abs(f.at.y - b.at.y);
+  const x = across ? "x" : "y",
+    y = across ? "y" : "x";
+  const w = across ? "w" : "h",
+    h = across ? "h" : "w";
+  if (f.at[x] < b.at[x]) [f, b] = [b, f];
+
+  // Both groups must have an unobstructed run-up to the same gap.
+  const near = Math.max(
+    ...f.units.map((m) => m.unit[x]),
+    ...b.units.map((m) => m.slot[x]),
+  );
+  const far = Math.min(
+    ...b.units.map((m) => m.unit[x]),
+    ...f.units.map((m) => m.slot[x]),
+  );
+  if (near + d >= far - d) return;
+  const mid = (f.at[y] + b.at[y]) / 2;
+  let lo = -Infinity,
+    hi = Infinity,
+    low: Rect | undefined,
+    high: Rect | undefined;
+  for (const p of posts) {
+    if (p[x] - p[w] / 2 <= near + d || p[x] + p[w] / 2 >= far - d) continue;
+    const left = p[y] - p[h] / 2,
+      right = p[y] + p[h] / 2;
+    if (right <= mid && right > lo) {
+      lo = right;
+      low = p;
+    }
+    if (left >= mid && left < hi) {
+      hi = left;
+      high = p;
+    }
+  }
+  if (!low || !high || Math.abs(low[x] - high[x]) >= (low[w] + high[w]) / 2)
+    return;
+
+  // Each post already includes one radius. Leave turning room for
+  // one body. At five or more body widths, local steering suffices.
+  const room = hi - lo;
+  if (room < 2 * d || room >= 4 * d) return;
+  // Keep the original approach if a center file can walk straight
+  // out. Split wings need the lanes when every file has to turn.
+  const turns = ({ slot }: FileMember) => slot[y] < lo || slot[y] > hi;
+  if (!f.units.every(turns) || !b.units.every(turns)) return;
+  const span = room - 2 * cornerMargin;
+  if (span < d) return;
+  // The inner and outer files need clearance as they turn onto
+  // the approach. Four touching lanes can lock the entrance.
+  const two = span >= 3 * (d + 2 * cornerMargin);
+  const pitch = two ? span / 3 : span;
+  const first =
+    Math.min(low[x] - low[w] / 2, high[x] - high[w] / 2) - cornerMargin;
+  const last =
+    Math.max(low[x] + low[w] / 2, high[x] + high[w] / 2) + cornerMargin;
+  const center = (lo + hi) / 2;
+
+  return { f, b, across, x, y, first, last, center, two, pitch } as const;
+}
+
 export class Field {
   declare travel?: Travel;
   readonly obstacles: Rect[];
@@ -166,8 +276,8 @@ export class Field {
       for (const i of [-1, 1])
         for (const j of [-1, 1]) {
           const p = {
-            x: r.x + i * (r.w / 2 + 0.015),
-            y: r.y + j * (r.h / 2 + 0.015),
+            x: r.x + i * (r.w / 2 + cornerMargin),
+            y: r.y + j * (r.h / 2 + cornerMargin),
           };
           if (this.valid(p)) this.corners.push(p);
         }
@@ -597,6 +707,7 @@ export class Field {
           angle +
           (side * (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 2 * Math.PI) / slots;
         const p = {
+          pursuit: "direct" as const,
           x: target.x + radius * cosine(theta),
           y: target.y + radius * sine(theta),
         };
@@ -611,7 +722,8 @@ export class Field {
         if (route.length) return route;
       }
     }
-    return this.route(a, { x: target.x, y: target.y });
+    const goal: Waypoint = { x: target.x, y: target.y, pursuit: "direct" };
+    return this.route(a, goal);
   }
   // Opposing routes can share intermediate samples in a narrow passage.
   // Skip occupied samples only when the next one is directly reachable.
@@ -882,7 +994,9 @@ export class Field {
     // progress again on every contact.
     if (leg.length && end > 0 && distance(leg[0], next) < 1e-6) return false;
     if (!leg.length && end === 0 && !goal.destination) return false;
-    if (!goal.destination && !goal.routed)
+    if (leg.length && goal.pursuit)
+      u.path[end] = { ...goal, routed: true, pursuit: "detour" };
+    else if (!goal.destination && !goal.routed)
       u.path[end] = { ...goal, routed: true };
     u.path.splice(
       0,
@@ -917,11 +1031,12 @@ export class Field {
       if (a.path.length === 1) return false;
       // Let a neighbor finish its arrival if we're standing on its slot.
       if (b.path.length === 1)
-        return !!other.routed && distance(b, other) < d && distance(a, other) < d;
+        return (
+          !!other.routed && distance(b, other) < d && distance(a, other) < d
+        );
       return (
         a.id > b.id &&
-        (head.x - a.x) * (other.x - b.x) +
-          (head.y - a.y) * (other.y - b.y) <
+        (head.x - a.x) * (other.x - b.x) + (head.y - a.y) * (other.y - b.y) <
           0 &&
         // The next bend can already be under us even if our own next
         // sample lies much farther down the path.
@@ -990,13 +1105,16 @@ export class Field {
     // A reserved trajectory already clears every other file at this tick.
     // Even a small sidestep can put it in the next file's lane.
     if (goal.march === "reserved") return;
+    // A paced bend already aims down its assigned side of a tight passage.
+    if (step.goal.pace && goal.contactPace && !goal.pace) return;
     const d = 2 * this.radius;
     const distanceLeft = distance(step, goal);
     if (distanceLeft < d) return;
     const nx = (goal.x - step.x) / distanceLeft;
     const ny = (goal.y - step.y) / distanceLeft;
     const horizontal = Math.abs(nx) > Math.abs(ny);
-    let pressure = 0, turn = false;
+    let pressure = 0,
+      turn = false;
     for (const p of steps) {
       const other = p.order;
       if (
@@ -1218,7 +1336,106 @@ export class Field {
     );
   }
 
+  // A tight formation can fill a narrow gate before either side has room
+  // to turn. Pace opposing files through it before the front ranks touch.
+  // Only generated bends are replaceable. The slot, later orders, explicit
+  // waits and reserved march plans keep their own timing and coordinates.
+  private fileThrough(agents: Agent[]) {
+    const groups = turningFiles(agents);
+    for (let i = 1; i < groups.length; i++) {
+      const right = groups[i];
+      for (let j = 0; j < i; j++) {
+        const left = groups[j];
+        if (!left.bends || !this.tryPassage(right, left)) continue;
+        left.bends = right.bends = false;
+        break;
+      }
+    }
+  }
+
+  private tryPassage(one: FileGroup, other: FileGroup) {
+    const d = this.radius * 2;
+    const gate = passageBetween(this.obstacles, one, other, d);
+    if (!gate) return false;
+    const { f, b, across, x, y, first, last, center, two, pitch } = gate;
+    const point = (a: number, b: number) =>
+      across ? { x: a, y: b } : { x: b, y: a };
+    type Entry = FileMember & {
+      start: Point;
+      exit: Point;
+      travel: number;
+      depth: number;
+    };
+    const lanes = new Map<number, Entry[]>();
+
+    for (const group of [f, b]) {
+      const side = group === f ? -1 : 1;
+      const normal = across ? side : -side;
+      for (const m of group.units) {
+        const outer = two && normal * (m.unit[y] - center) > 0;
+        const offset = center + normal * (outer ? 1.5 : 0.5) * pitch;
+        const start = point(side < 0 ? first : last, offset);
+        const exit = point(side < 0 ? last : first, offset);
+        const travel = distance(m.unit, start);
+        if (
+          travel < grazing ||
+          !this.valid(start) ||
+          !this.valid(exit) ||
+          !this.visible(m.unit, start, -grazing) ||
+          !this.visible(start, exit, -grazing) ||
+          !this.visible(exit, m.slot, -grazing)
+        )
+          return false;
+        let lane = lanes.get(offset);
+        if (!lane) lanes.set(offset, (lane = []));
+        lane.push({
+          ...m,
+          start,
+          exit,
+          travel,
+          depth: side * m.slot[x],
+        });
+      }
+    }
+
+    // The far ranks enter first. Leave one body at approach pace
+    // between entries. Once inside, each file can use full speed,
+    // so cap the interval at two bodies to avoid runaway delays.
+    for (const lane of lanes.values()) {
+      lane.sort(
+        (a, b) =>
+          a.depth - b.depth || a.travel - b.travel || a.unit.id - b.unit.id,
+      );
+      let arrival = 0;
+      for (const { unit, end, start, exit, travel } of lane) {
+        arrival = Math.max(arrival, travel / unit.speed);
+        const pace = Math.min(unit.speed, travel / arrival);
+        unit.path.splice(
+          0,
+          end,
+          { ...start, pace },
+          { ...exit, pace: unit.speed },
+        );
+        arrival += d / Math.max(pace, unit.speed / 2);
+      }
+    }
+
+    return true;
+  }
+
   step(agents: Agent[], dt: number, contacts = false) {
+    // Variable terrain invalidates constant-speed arrival estimates.
+    if (
+      contacts &&
+      dt > 0 &&
+      !this.travel &&
+      this.obstacles.length >= 2 &&
+      agents.some((u) => {
+        const p = u.path[0];
+        return p?.contactPace && !p.pace && !endpoint(p);
+      })
+    )
+      this.fileThrough(agents);
     const before: Motion[] = agents.map((a) => ({
       budget: a.speed * dt,
       x: a.x,
@@ -1447,10 +1664,21 @@ export class Field {
       for (let i = 0; i < agents.length; i++) {
         const a = agents[i],
           s = before[i];
+        // A contact can brake us before we actually reach a curve sample.
+        // Advancing to the next one then reconstructing this bend on every
+        // other tick reverses the walk against the same obstacle.
         if (
           s.goal &&
           s.length > a.path.length &&
           (distance(a, s.goal) > s.budget + 0.001 ||
+            (s.order?.pursuit &&
+              !endpoint(s.goal) &&
+              a.path.length &&
+              distance(s, a) <= s.budget / 2 &&
+              distance(s, a.path[0]) > distance(a, a.path[0]) &&
+              (a.x - s.goal.x) * (a.path[0].x - s.goal.x) +
+                (a.y - s.goal.y) * (a.path[0].y - s.goal.y) <
+                -1e-10) ||
             (a.path.length &&
               !this.visible(a, a.path[0]) &&
               this.visible(a, s.goal, -grazing)))

@@ -225,14 +225,16 @@ export function movementChecks(api, check) {
   );
   // Both squads use contact resolution. Time starts when orders issue,
   // and arrival requires ten ticks within half a radius of the exact slot.
-  function traffic(n, gap, reverse = false, splitSeed) {
+  function traffic(n, gap, reverse = false, splitSeed, options = {}) {
+    const { spacing = 0.72, jitter = 0.08, width = 1, returnSpeed = 3 } = options;
+    const pace = Math.min(3, returnSpeed) / 3;
     const split = splitSeed !== undefined;
     let rng = splitSeed;
     const walls = gap
       ? [-1, 1].map((i) => ({
           x: 0,
           y: i * (4 + gap / 4),
-          w: split ? 1 : 2.5,
+          w: split ? width : 2.5,
           h: 8 - gap / 2,
         }))
       : [];
@@ -244,10 +246,10 @@ export function movementChecks(api, check) {
         // used to bounce at the corner, the other wedged 17 units.
         const side = i < n ? -1 : 1;
         rng = (Math.imul(1664525, rng) + 1013904223) >>> 0;
-        const offset = (rng / 2 ** 32 - 0.5) * 0.08;
+        const offset = (rng / 2 ** 32 - 0.5) * jitter;
         u.x = side * (5 + Math.floor((i % n) / 6) * 0.75);
-        u.y = side * (((i % 6) - 2.5) * 0.72 + offset);
-        u.speed = 3;
+        u.y = side * (((i % 6) - 2.5) * spacing + offset);
+        u.speed = i < n ? 3 : returnSpeed;
         continue;
       }
       const rank = ((i % n) - (n - 1) / 2) * 0.69;
@@ -279,7 +281,7 @@ export function movementChecks(api, check) {
     let overlap = 0,
       maxWait = 0,
       collisions = 0;
-    for (let t = 1; t <= 600; t++) {
+    for (let t = 1; t <= 600 / pace; t++) {
       const prev = squad.map(({ x, y }) => ({ x, y }));
       field.step(squad, 1 / 60, true);
       let depth = 0;
@@ -298,7 +300,7 @@ export function movementChecks(api, check) {
               "Split file repeatedly reversed near a gate");
           }
           Object.assign(rec, { dx, dy, travel });
-          if (t === 300) assert(u.x * rec.goal.x > 0, "Split file never crossed the gate");
+          if (t === Math.ceil(300 / pace)) assert(u.x * rec.goal.x > 0, "Split file never crossed the gate");
         }
         rec.wait =
           u.path.length && travel < field.radius / 120 ? rec.wait + 1 : 0;
@@ -356,7 +358,7 @@ export function movementChecks(api, check) {
   check(
     "opposing",
     "Routing",
-    "Measure opposing traffic in 1.5- and 2.5-tile gates",
+    "Measure opposing traffic through gates from 1.5 to 2.5 tiles",
     () =>
       [
         traffic(4, 1.5),
@@ -364,6 +366,17 @@ export function movementChecks(api, check) {
         traffic(6, 1.5),
         traffic(6, 1.5, true),
         traffic(6, 2.5),
+        // One or two files per direction. Without paced entries the
+        // approaching rear ranks seal the exit of the opposing column.
+        traffic(12, 1.5, true, 34),
+        traffic(12, 2.25, false, 7),
+        // Four lanes fit at the posts but do not leave room for the slower
+        // file to turn. Measuring swept distance catches the overlap.
+        ...[[2.04, 28], [2.08, 70]].map(([gap, seed]) =>
+          traffic(12, gap, false, seed, {
+            spacing: 0.6, jitter: 0.09, width: 0.25, returnSpeed: 2,
+          }),
+        ),
         traffic(12, 2.5, false, 12),
         traffic(12, 2.5, false, 21),
         // A diagonal exit wedged both files. A neighboring approach put a
