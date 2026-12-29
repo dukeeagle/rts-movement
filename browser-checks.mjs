@@ -35,13 +35,17 @@ async function yard(browser, mobile, { stepped = false } = {}) {
       [id, value],
     );
   };
-  const paint = () =>
-    page.evaluate(
+  const paint = async () => {
+    // Keep the 15 s Playwright deadline even if the browser stops producing
+    // frames. The game queued its RAF first, so two callbacks include a draw.
+    const drawn = await page.waitForFunction(
       () =>
         new Promise((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))),
         ),
     );
+    await drawn.dispose();
+  };
   const map = async () => {
     await paint();
     return page.locator("#map").evaluate((canvas) => canvas.toDataURL());
@@ -290,14 +294,21 @@ const trials = [
     "Stop edge scrolling on pointer exit, blur and room restart",
     async ({ page, map, key }) => {
       const home = await map();
-      for (const action of ["leave", "blur", "restart"]) {
-        await page.mouse.move(1110, 400);
-        await page.waitForFunction(
-          (before) => document.getElementById("map").toDataURL() !== before,
-          home,
+      const focused = () =>
+        page.evaluate(
+          () => document.activeElement === document.getElementById("stage"),
         );
+      for (const action of ["leave", "blur", "restart"]) {
+        assert(await focused(), "Stage should have focus before " + action);
+        await page.mouse.move(1110, 400);
+        // map() waits two real frame callbacks. Check the first response
+        // before the pointer can leave the camera parked at the map limit.
+        assert((await map()) !== home, "No edge movement before " + action);
         if (action === "leave") await page.mouse.move(-20, 400);
-        if (action === "blur") await key("Tab");
+        if (action === "blur") {
+          await key("Tab");
+          assert(!(await focused()), "Tab did not blur the stage");
+        }
         if (action === "restart") await key("Shift+r");
         const after = await map();
         assert.equal(
@@ -382,8 +393,15 @@ const trials = [
 ];
 
 export async function browserChecks(check) {
+  // On a Mac, headless shell defaults to software even with Metal present.
+  // Let it use the available GPU and retain CI's fallback on other hosts.
   const bundled = () =>
-    chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
+    chromium.launch({
+      args: [
+        ...(process.platform === "darwin" ? ["--enable-gpu"] : []),
+        "--enable-unsafe-swiftshader",
+      ],
+    });
   let browser;
   try {
     browser = await (process.platform === "darwin" && !process.env.CI
@@ -397,13 +415,22 @@ export async function browserChecks(check) {
   }
   try {
     let desktopYard;
-    // Each phone trial owns its context. Only the crossing uses a test clock.
-    const mobile = (options) => yard(browser, true, options);
     for (const [id, system, name, run] of trials) {
       await check(id, system, name, async () => {
         const desk = await (desktopYard ??= yard(browser, false));
         await desk.key("Shift+r");
-        return run(desk, mobile);
+        // Don't leave an extra WebGL context and RAF loop active for later
+        // desktop trials. browser.newPage owns a fresh context.
+        let phone;
+        const mobile = async (options) => {
+          phone = await yard(browser, true, options);
+          return phone;
+        };
+        try {
+          return await run(desk, mobile);
+        } finally {
+          if (phone) await phone.page.close();
+        }
       });
     }
   } finally {
