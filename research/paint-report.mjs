@@ -1,10 +1,13 @@
-// Offline, aggregate-only audit of two completed paint-v3 receipt directories.
+// Offline, aggregate-only audit of completed paint-v4 receipt directories.
+// For v2/v3 provide --sources PATH to the matching frozen project root.
 // bun research/paint-report.mjs FIRST SECOND > summary.json
 // bun research/paint-report.mjs --smoke DIR [--file PATH]   # single-run audit only
 // --diagnostic summarizes measured marker misses and wide clock brackets.
 // The run remains failed and the CLI still exits 1.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { pairedClock, matchesClock, width, clockLimit, stepLimit } from "./paint-clock.mjs";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { dist, summary } from "./paint-score.mjs";
@@ -17,9 +20,10 @@ const finite = (...xs) => xs.every(Number.isFinite);
 const round = x => Math.round(x*1000)/1000;
 const gaps = xs => xs.slice(1).map((v,i)=>v-xs[i]);
 const digest = f => createHash("sha256").update(readFileSync(f)).digest("hex");
-const hashSources = () => Object.fromEntries([
-  "paint.mjs","paint-capture.mjs","paint-pixels.mjs","paint-score.mjs","../demo/rooms.js"
-].map(name=>[name,digest(new URL(name, import.meta.url))]));
+const hashSources = (root,version) => Object.fromEntries([
+  "paint.mjs","paint-capture.mjs","paint-pixels.mjs","paint-score.mjs",
+  ...(version===4?["paint-clock.mjs"]:[]),"../demo/rooms.js"
+].map(name=>[name,digest(join(root,"research",name))]));
 
 function schedule({blocks,rounds,rooms}) {
   const plan=[];
@@ -37,10 +41,27 @@ function schedule({blocks,rounds,rooms}) {
   return plan;
 }
 
-const bracket=t=>t.until-t.now;
-const wideClock=r=>bracket(r.observed.start)>.5 || bracket(r.observed.end)>.5;
+const wideClock=r=>r.clock.pair ? !!r.clock.pair.issue :
+  width(r.observed.start)>clockLimit || width(r.observed.end)>clockLimit;
 
-function auditRow(r, device, nav, directory, view, scenarios) {
+function clockStats(rows) {
+  const accepted=rows.filter(r=>!wideClock(r));
+  const failures=rows.filter(wideClock);
+  const edges=rows.flatMap(r=>[r.observed.start,r.observed.end]);
+  const second=accepted.reduce((sum,r)=>sum+r.clock.pair.used[0]+r.clock.pair.used[1],0);
+  const reasons={};
+  for(const r of failures)reasons[r.clock.pair.issue]=(reasons[r.clock.pair.issue]??0)+1;
+  return {trials:rows.length,rejected:failures.length,reasons,
+    acceptedEdges:2*accepted.length,secondUsed:second,
+    wideFirst:edges.filter(s=>width(s)>clockLimit).length,
+    wideSecond:edges.filter(s=>width(s.second)>clockLimit).length,
+    maxFirstMs:round(Math.max(...edges.map(width))),
+    maxSecondMs:round(Math.max(...edges.map(s=>width(s.second)))),
+    maxSpanMs:round(Math.max(...edges.map(s=>s.second.until-s.now))),
+    bracketLimitMs:clockLimit,pairLimitMs:stepLimit};
+}
+
+function auditRow(r, device, nav, directory, view, scenarios, version) {
   const {observed:o,selected:s,work:w,clock:c,n,scenario,paused}=r;
   const {start,end,events,hud,raf}=o;
   const {goal}=scenario;
@@ -48,20 +69,24 @@ function auditRow(r, device, nav, directory, view, scenarios) {
   same(scenario,scenarios.find(f=>f.n===n),"Fixture");
   if(view.alternate)check(o.camera.length===border(view).length &&
     o.camera.every(v=>Number.isInteger(v)&&v>=0&&v<=90),"Camera border");
-  else same(o.camera,null,"Unexpected camera change");
+  else same(o.camera,version===2?undefined:null,"Unexpected camera change");
   check(o.hidden===false && Number.isInteger(o.ink) && o.ink>=0 &&
     s.label==="selected" && s.displayed===n &&
     s.ids.length===n && s.ids.every((id,i)=>id===i+1),"Roster or marker");
   const shift=o.mapCenter-s.mapCenter;
   check(finite(o.mapCenter,s.mapCenter) && (paused?Math.abs(shift)<=.01:shift>=.8),"Displacement");
   const stamps=[start,end];
-  const skew=stamps.map(t=>t.wall-(device.origin+t.now));
-  same(r.skew,skew,"Document offsets");
+  if(version<4){
+    const skew=stamps.map(t=>t.wall-(device.origin+t.now));
+    same(r.skew,skew,"Document offsets");
+    check(!c.pair && stamps.every(t=>!("second" in t)) &&
+      Math.abs(skew[0]-skew[1])<=2,"Legacy clock evidence");
+  }
   check(finite(nav,c.before,c.after,c.cleanup,device.origin,device.loadStamp,device.loadEnd) &&
     nav>0 && device.origin>0 && device.loadEnd>0 && c.nav===nav && c.afterNav===nav && c.cleanupNav===nav &&
     c.loadErrorMs===(device.loadStamp-nav)*1000-device.loadEnd && Math.abs(c.loadErrorMs)<=.5 &&
     stamps.every(t=>t.origin===device.origin && finite(t.now,t.until,t.wall) &&
-      t.now>0 && t.wall>0 && t.until>=t.now) && Math.abs(skew[0]-skew[1])<=2 &&
+      t.now>0 && t.wall>0 && t.until>=t.now) &&
     c.before<=start.now+.2 && end.now<=c.after+.2 && c.after<=c.cleanup,"Clock anchors");
   const move="pointermove",down="pointerdown",up="pointerup";
   same(events.map(e=>[e.type,e.button,e.buttons,e.x,e.y]),[
@@ -80,21 +105,25 @@ function auditRow(r, device, nav, directory, view, scenarios) {
   same(w.raf,dist(periods),"Callback cadence");
   check(periods.length && periods.every(d=>d>0) &&
     periods.filter(t=>t>1.5*w.raf.median).length===w.longRafGaps,"Callback gaps");
-  const {before,after,cleanup}=r.counters;
-  for(const [key,sample] of Object.entries(r.counters)){
-    check(sample.NavigationStart===nav && sample.Timestamp>nav &&
-      (sample.Timestamp-nav)*1000===c[key] && finite(sample.ScriptDuration,sample.TaskDuration) &&
-      sample.TaskDuration>=0 && sample.ScriptDuration>=0,"CDP metrics");
+  const expected={};
+  if(version===2)same(r.counters,undefined,"Unexpected v2 counters");
+  else {
+    const {before,after,cleanup}=r.counters;
+    for(const [key,sample] of Object.entries(r.counters)){
+      check(sample.NavigationStart===nav && sample.Timestamp>nav &&
+        (sample.Timestamp-nav)*1000===c[key] && finite(sample.ScriptDuration,sample.TaskDuration) &&
+        sample.TaskDuration>=0 && sample.ScriptDuration>=0,"CDP metrics");
+    }
+    expected.script=(after.ScriptDuration-before.ScriptDuration)*1000;
+    expected.task=(after.TaskDuration-before.TaskDuration)*1000;
+    expected.taskThroughStop=(cleanup.TaskDuration-before.TaskDuration)*1000;
+    expected.heapBytesAfter=cleanup.JSHeapUsedSize;
   }
-  const expected={
-    script:(after.ScriptDuration-before.ScriptDuration)*1000,
-    task:(after.TaskDuration-before.TaskDuration)*1000,
-    taskThroughStop:(cleanup.TaskDuration-before.TaskDuration)*1000,
-    heapBytesAfter:cleanup.JSHeapUsedSize,
+  Object.assign(expected,{
     hold:order.time-press.time,releaseToLabel:label.time-release.time,
     orderToCallback:order.callback-order.time,releaseQueue:release.enter-release.time,
     orderQueue:order.enter-order.time,releaseHandler:release.exit-release.enter,
-    orderHandler:order.exit-order.enter,window:end.now-start.now};
+    orderHandler:order.exit-order.enter,window:end.now-start.now});
   for(const [k,v] of Object.entries(expected))same(w[k],v,k);
   check(finite(w.task,w.script,w.taskThroughStop,w.heapBytesAfter) && w.heapBytesAfter>0 &&
     w.task>=0 && w.script>=0 && w.script<=w.task+.2 && w.task<=w.taskThroughStop &&
@@ -116,8 +145,9 @@ function auditRow(r, device, nav, directory, view, scenarios) {
     check(finite(f.timestamp,f.monotonic,f.deliveryMs,f.at,f.wallSkew) &&
       f.at===(f.monotonic-nav)*1000 && f.at>=0 && f.at<=c.cleanup &&
       f.wallSkew===f.timestamp*1000-device.origin-f.at &&
-      stamps.every(t=>f.wallSkew>=t.wall-device.origin-t.until-.5 &&
-        f.wallSkew<=t.wall-device.origin-t.now+1.5),"Frame clocks");
+      (version===4 ? c.pair.issue || matchesClock(c.pair,f.wallSkew) :
+        stamps.every(t=>f.wallSkew>=t.wall-device.origin-t.until-.5 &&
+          f.wallSkew<=t.wall-device.origin-t.now+1.5)),"Frame clocks");
     check([f.gold,f.mint,f.blue,f.moved].every(i=>Number.isInteger(i)&&i>=0) &&
       [f.ids.idle,f.ids.preview,f.ids.confirmed].every(i=>Number.isInteger(i)&&i>=0&&i<=n) &&
       finite(f.area) && f.area>=0 && (f.area?Number.isFinite(f.x):f.x===null),"Pixel counts");
@@ -180,7 +210,16 @@ function byRoom(rows,n) {
   // excluding any failed pair, preserving alignment after a miss.
   const on=measured.filter(r=>r.capture),controls=measured.filter(r=>!r.capture);
   const pairs=on.map((a,i)=>[a,controls[i]]).filter(([a,b])=>!a.issues.length&&!b.issues.length);
-  check(pairs.length,"No complete pairs");
+  const clockFailures=measured.filter(wideClock);
+  const worst=xs=>round(Math.max(...xs));
+  const coverage={units:n,attemptedPairs:on.length,pairs:pairs.length,excludedPairs:on.length-pairs.length,
+    scoredCaptures:on.filter(r=>!r.issues.length).length,
+    scoredControls:controls.filter(r=>!r.issues.length).length,
+    ...(clockFailures.length && {clockBracketFailures:{n:clockFailures.length,
+      captured:clockFailures.filter(r=>r.capture).length,limitMs:clockLimit,
+      maxStartMs:worst(clockFailures.map(r=>width(r.observed.start))),
+      maxEndMs:worst(clockFailures.map(r=>width(r.observed.end)))}})};
+  if(!pairs.length)return coverage;
   const films=pairs.map(([a])=>a);
   const phases=r=>({
     setup:r.observed.start.now-r.clock.before,
@@ -215,10 +254,8 @@ function byRoom(rows,n) {
     timed[k]={swap:spread(films.map(r=>r.visible[k].ms)),
       window:spread(films.map(r=>r.visible[k].sampleWindowMs))};
   // Show stalls even when a late final read missed the transient marker.
-  const clockFailures=measured.filter(wideClock);
   const stable=measured.filter(r=>!wideClock(r));
   const captures=stable.filter(r=>r.capture);
-  const worst=xs=>round(Math.max(...xs));
   const worstIncludingFlags={
     releaseToEnd:worst(stable.map(r=>r.observed.end.now-r.observed.events.at(-1).time)),
     setup:worst(stable.map(r=>phases(r).setup)),
@@ -233,13 +270,7 @@ function byRoom(rows,n) {
   };
   const failed=stable.filter(r=>r.observed.ink<12);
   const failedFilms=failed.filter(r=>r.capture);
-  return {units:n,attemptedPairs:on.length,pairs:film.length,excludedPairs:on.length-film.length,
-    scoredCaptures:on.filter(r=>!r.issues.length).length,
-    scoredControls:controls.filter(r=>!r.issues.length).length,
-    ...(clockFailures.length && {clockBracketFailures:{n:clockFailures.length,
-      captured:clockFailures.filter(r=>r.capture).length,limitMs:.5,
-      maxStartMs:worst(clockFailures.map(r=>bracket(r.observed.start))),
-      maxEndMs:worst(clockFailures.map(r=>bracket(r.observed.end)))}}),
+  return {...coverage,
     worstIncludingFlags,
     longIntervalsIncludingFlags:{
       measured:stable.length,
@@ -258,20 +289,22 @@ function byRoom(rows,n) {
     outOfOrder:films.reduce((sum,r)=>sum+r.outOfOrder,0)};
 }
 
-function verify(directory,smoke,diagnostic,hashes) {
+function verify(directory,smoke,diagnostic,hashes,version) {
   const read=name=>readFileSync(join(directory,name),"utf8");
   const r=JSON.parse(read("receipt.json"));
-  check(r.schema==="rts-movement/paint-v3" && r.changed===false && !r.aborted,"Incomplete or changed v3 run");
+  check(r.schema==="rts-movement/paint-v"+version && r.changed===false && !r.aborted,"Mixed, incomplete or changed run");
   same(r.htmlSHA256,hashes.htmlSHA256,"HTML hash");
   same(r.sourceHashes,hashes.sourceHashes,"Probe hashes");
   const {config,device:d}=r;
-  const {blocks,rounds,rooms,view}=config;
+  const {blocks,rounds,rooms}=config;
+  const view=version===2?layout(false):config.view;
   check(typeof view.alternate==="boolean","Layout");
-  const scenarios=fixtures(view);
+  const scenarios=fixtures(view).map(s=>version===2?{n:s.n,goal:s.goal}:s);
   check([blocks,rounds].every(n=>Number.isSafeInteger(n)&&n>0) &&
     rooms.length && rooms.every(n=>scenarios.some(f=>n===f.n)) && rooms.length===new Set(rooms).size &&
     rooms.length*(2+2*blocks*rounds)===r.plan.length,"Plan size");
-  same(config,{blocks,rounds,rooms,view:layout(view.alternate)},"Input geometry");
+  const geometry=version===2?{from:view.from,to:view.to}:{view:layout(view.alternate)};
+  same(config,{blocks,rounds,rooms,...geometry},"Input geometry");
   if(!smoke)same([blocks,rounds,rooms],[10,10,scenarios.map(f=>f.n)],"Full two-device protocol");
   check(/^Apple M\d+( (Pro|Max|Ultra))?$/.test(r.cpu) && d.channel==="chrome" &&
     d.width===size.width && d.height===size.height && d.reduced && d.stage.y===66 &&
@@ -291,11 +324,16 @@ function verify(directory,smoke,diagnostic,hashes) {
       // A wide bracket does not excuse a second fault in the clocks or counters.
       const issues=[];
       if(row.observed.ink<12)issues.push("No destination marker at the end of the sample");
-      if(wideClock(row))issues.push("Navigation and document clocks disagree");
+      if(version===4){
+        const pair=pairedClock(row.observed,d.origin,row.clock.after);
+        same(row.clock.pair,pair,"Clock pair");
+        check(pair.issue!=="Invalid document clock reading","Missing or malformed clock pair");
+        if(pair.issue)issues.push(pair.issue);
+      }else if(wideClock(row))issues.push("Navigation and document clocks disagree");
       same(row.issues,issues,"Issue list");
       check(!issues.length || diagnostic&&row.kind==="measured","Flagged sample");
       check(!row.aborted && row.clock.before>=last,"Trial order");
-      auditRow(row,d,rows[0].clock.nav,directory,view,scenarios);
+      auditRow(row,d,rows[0].clock.nav,directory,view,scenarios,version);
       last=row.clock.cleanup;
     } catch(error) { throw new Invalid(step.id+" "+(error instanceof Invalid?error.message:"Malformed observation or missing evidence")); }
   }
@@ -308,23 +346,28 @@ function verify(directory,smoke,diagnostic,hashes) {
   const protocol=[view,r.priority,r.playwright,d.browser,d.stage,d.map];
   return {protocol,runtime:r.runtime,result:{model:r.cpu,runSeconds,trials:rows.length,scored:rows.length-failed.length,flagged:failed.length,
     warmups:rooms.length,pausedControls:rooms.length,
-    clocks:{frames:swaps.length,loadError:round(rows[0].clock.loadErrorMs),
+    clocks:{...(version===4&&{brackets:clockStats(rows)}),frames:swaps.length,loadError:round(rows[0].clock.loadErrorMs),
       maxFrameDrift:round(Math.max(...captured.map(x=>x.clockDriftMs))),
       wallOffset:spread(swaps.map(f=>f.wallSkew))},
     rooms:rooms.map(n=>byRoom(rows,n))}};
 }
 
-export function paintReport(directories,{smoke=false,diagnostic=false,file=new URL("../Play.html",import.meta.url)}={}) {
+export function paintReport(directories,{smoke=false,diagnostic=false,file,sources}={}) {
   check(directories.length===(smoke?1:2),"Supply two completed runs or one --smoke run");
-  const hashes={htmlSHA256:digest(file),sourceHashes:hashSources()};
-  const runs=directories.map(dir=>verify(dir,smoke,diagnostic,hashes));
+  const {schema}=JSON.parse(readFileSync(join(directories[0],"receipt.json"),"utf8"));
+  const version=["rts-movement/paint-v2","rts-movement/paint-v3","rts-movement/paint-v4"].indexOf(schema)+2;
+  check(version>=2 && (version===4||sources),"Unknown schema or missing --sources for historical run");
+  const root=sources??fileURLToPath(new URL("../",import.meta.url));
+  const hashes={htmlSHA256:digest(file??join(root,"Play.html")),sourceHashes:hashSources(root,version)};
+  same(hashes.sourceHashes["../demo/rooms.js"],digest(new URL("../demo/rooms.js",import.meta.url)),"Room definitions");
+  const runs=directories.map(dir=>verify(dir,smoke,diagnostic,hashes,version));
   const devices=runs.map(run=>run.result);
   if(!smoke){
     check(devices[0].model!==devices[1].model,"Duplicate device model");
     same(runs[0].protocol,runs[1].protocol,"Layout, priority, Playwright, Chrome build or geometry differ");
   }
   const flagged=devices.some(d=>d.flagged);
-  return {schema:"rts-movement/paint-report-v3",smoke,flagged,view:runs[0].protocol[0],...hashes,
+  return {schema:"rts-movement/paint-report-v"+version,smoke,flagged,view:runs[0].protocol[0],...hashes,
     ...(!smoke && {matchingRuntime:runs[0].runtime===runs[1].runtime}),
     units:"Milliseconds unless marked. Arrays give mean, median, nearest-rank p95 and maximum. Delta is capture on minus off for matched block and round. Timings and costs use complete pairs only. Exclude both arms of flagged pairs.",
     scope:"Automated pointer event to first threshold-positive sampled Chrome swap. No hardware input, display response, final arrival, physical refresh loss or build comparison.",
@@ -337,7 +380,7 @@ export function paintReport(directories,{smoke=false,diagnostic=false,file=new U
 if(import.meta.main){
   try{
     const {values,positionals}=parseArgs({args:process.argv.slice(2),allowPositionals:true,
-      options:{smoke:{type:"boolean"},diagnostic:{type:"boolean"},file:{type:"string"}}});
+      options:{smoke:{type:"boolean"},diagnostic:{type:"boolean"},file:{type:"string"},sources:{type:"string"}}});
     const report=paintReport(positionals,values);
     console.log(JSON.stringify(report));
     if(report.flagged)process.exitCode=1;

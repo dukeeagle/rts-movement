@@ -34,3 +34,7 @@ nice -n 17 bun research/paint.mjs --channel chrome --label desktop --blocks 10 -
 5. Check a sample independently with synchronized high-speed video of real input and the physical display if using a hardware-response budget. Repeat on a fresh validated layout before generalizing. These observations do not score player familiarity and leave the two-device experiment open.
 
 A clock sample can fail even when a frame shows the expected marker. In one two-device run, one of 600 measured pairs included a 1.1 ms clock bracket. The limit was 0.5 ms. With `--diagnostic`, the verifier retains the reason and excludes both members of the affected pair from the paired estimate. Both verification modes exit unsuccessfully when a sample fails. Keep rejected records and the original build together.
+
+Version 4 takes two adjacent pairs of clock readings at each boundary. The original cutoff stays fixed. A first bracket wider than 0.5 ms needs a neighboring reading within that limit, a combined span no longer than 2 ms and consistent frame times. The report records how often the second reading was used. Run `bun research/paint-clock-checks.mjs` to exercise these limits.
+
+For an older run, supply `--sources /path/to/frozen/rts-movement` to the verifier. It checks the source files and standalone page against the receipt. Supply `--file` as well if the historical page lives outside that directory.

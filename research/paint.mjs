@@ -27,7 +27,7 @@ const out=resolve(args.out??"output/paint-"+started.replaceAll(":","-"));
 mkdirSync(dirname(out),{recursive:true});
 mkdirSync(out); // A new run should never overwrite an earlier receipt.
 const hash=f=>createHash("sha256").update(readFileSync(f)).digest("hex");
-const sources=["paint.mjs","paint-capture.mjs","paint-pixels.mjs","paint-score.mjs","../demo/rooms.js"];
+const sources=["paint.mjs","paint-capture.mjs","paint-pixels.mjs","paint-score.mjs","paint-clock.mjs","../demo/rooms.js"];
 const rows=[],plan=[];
 function add(n,kind,capture,block=0,round=0){
   const id=(plan.length+1).toString().padStart(4,"0")+"-"+n+"-"+kind+(capture?"-film":"-off");
@@ -43,7 +43,7 @@ for(const n of rooms) {
 }
 const sourceHashes=Object.fromEntries(sources.map(f=>[f,hash(new URL(f,import.meta.url))]));
 const receipt={
-  schema:"rts-movement/paint-v3",started,label:args.label,config:{blocks,rounds,rooms,view},
+  schema:"rts-movement/paint-v4",started,label:args.label,config:{blocks,rounds,rooms,view},
   htmlSHA256:hash(file),sourceHashes,original:fileURLToPath(file).split("/").at(-1),
   runtime:process.versions.bun?"Bun "+process.versions.bun:"Node "+process.version,
   playwright:createRequire(import.meta.url)("playwright/package.json").version,
@@ -52,7 +52,7 @@ const receipt={
   scope:"Trusted CDP pointer edges to sampled compositor frame swaps in one headless Chromium instance. No hardware input or display timing. No parity or budget decision.",
   limits:"Unobserved swaps and short transients cannot be recovered from screencasts. Paused controls test false motion. Callback timing in the uncaptured arm measures observer cost only.",
   input:"preview from held movement, selection from left release, acknowledgement and motion from right release. Separate press time includes the actual deliberate hold.",
-  observation:"First threshold-positive CDP frame at 1000 × (monotonicTimestamp − NavigationStart). Wall timestamps are cross-checks only. Window from the last observed negative (or input, whichever came later). Compare wall vs document skew, CDP clock drift and callback cadence in raw data.",
+  observation:"First threshold-positive CDP frame at 1000 × (monotonicTimestamp − NavigationStart). Two adjacent wall readings per boundary are cross-checks only. Keep the first monotonic cutoff and require a bracket no wider than 0.5 ms within a 2 ms pair. Window from the last observed negative (or input, whichever came later). Compare wall vs document skew, CDP clock drift and callback cadence in raw data.",
 };
 const write=()=>writeFileSync(join(out,"receipt.json"),JSON.stringify(receipt,null,2)+"\n");
 write();
@@ -64,12 +64,12 @@ try{
   for(const trial of plan){
     const {id}=trial;
     const save=trial.paused || (trial.kind==="measured"&&trial.round===1&&trial.block===1);
-    let row;
+    let row,data;
     try {
-      const data=await sample(trial);
+      data=await sample(trial);
       row=score(trial,device,data,save?out:null);
     } catch(error) {
-      row={...trial,aborted:true,issues:[error.message]};
+      row={...trial,aborted:true,issues:[error.message],observed:data?.observed};
     }
     rows.push(row);
     appendFileSync(join(out,"observations.jsonl"),JSON.stringify(row)+"\n");

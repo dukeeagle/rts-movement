@@ -55,7 +55,14 @@ function watch() {
     }
     return count ? sum/count : null;
   };
-  const stamp = () => ({now:performance.now(),wall:Date.now(),until:performance.now(),origin:performance.timeOrigin});
+  const stamp = () => {
+    // One shared midpoint, exactly two wall reads. No allocation between
+    // samples, retries or changes to the original observation boundary.
+    const now=performance.now(),wall=Date.now(),until=performance.now();
+    const nextWall=Date.now(),nextUntil=performance.now();
+    return {now,wall,until,origin:performance.timeOrigin,
+      second:{now:until,wall:nextWall,until:nextUntil}};
+  };
   return {
     describe(){
       const rect=map.getBoundingClientRect();

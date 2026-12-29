@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pairedClock, matchesClock } from "./paint-clock.mjs";
 import { reader, layout, border } from "./paint-pixels.mjs";
 
 const round=x=>Math.round(x*1000)/1000;
@@ -37,21 +38,20 @@ export function score(trial,device,data,save){
   if (!Number.isFinite(observed.mapCenter) || !Number.isFinite(selected.mapCenter) ||
       (trial.paused ? Math.abs(observed.mapCenter-selected.mapCenter)>0.01 :
         observed.mapCenter-selected.mapCenter<0.8)) issues.push("Unexpected terminal map displacement");
-  const skew=[start,end].map(t=>t.wall-(device.origin+t.now));
   // The page and CDP independently date the end of the same load. Reject
   // a wrong navigation, missing timebase or observation outside its bounds.
   const nav=before.NavigationStart, elapsed=t=>(t-nav)*1000;
   const clock={nav,afterNav:after.NavigationStart,cleanupNav:cleanup.NavigationStart,loadErrorMs:elapsed(device.loadStamp)-device.loadEnd,
     before:elapsed(before.Timestamp),after:elapsed(after.Timestamp),cleanup:elapsed(cleanup.Timestamp)};
+  clock.pair=pairedClock(observed,device.origin,clock.after);
+  if(clock.pair.issue)issues.push(clock.pair.issue);
   if(![nav,device.loadStamp,device.loadEnd,device.origin,start.now,end.now,start.wall,end.wall,
       before.Timestamp,after.Timestamp,cleanup.Timestamp].every(x=>Number.isFinite(x)&&x>0) ||
       [start,end].some(s=>s.origin!==device.origin || !Number.isFinite(s.until) ||
-        s.until<s.now || s.until-s.now>0.5) ||
+        s.until<s.now) ||
       nav!==after.NavigationStart || nav!==cleanup.NavigationStart || Math.abs(clock.loadErrorMs)>0.5 ||
       clock.before>start.now+0.2 || start.now>=end.now || end.now>clock.after+0.2 || clock.after>clock.cleanup)
     issues.push("Navigation and document clocks disagree");
-  if(!skew.every(Number.isFinite)||Math.abs(skew[0]-skew[1])>2)
-    issues.push("Wall clock stepped during observation");
   const confirmed=hud.find(e=>e.label==="selected" && e.n===n && e.time>=confirm.time);
   if(!confirmed || !hud.some(e=>e.label==="preview"&&e.n===n&&e.time>=preview.time&&e.time<confirm.time))
     issues.push("Missing full HUD update");
@@ -73,7 +73,7 @@ export function score(trial,device,data,save){
     raf:dist(periods),longRafGaps:periods.filter(t=>t>1.5*cadence).length,
   };
   const counters={before,after,cleanup};
-  const result={...trial,scenario,observed,selected,skew,clock,work,counters,issues};
+  const result={...trial,scenario,observed,selected,clock,work,counters,issues};
   if(!trial.capture)return result;
 
   const pixels=reader(scenario,device.map);
@@ -124,13 +124,8 @@ export function score(trial,device,data,save){
     issues.push("Incomplete paused control");
   if(visible.acknowledgement)visible.pressToAcknowledgementMs=round(visible.acknowledgement.ms+work.hold);
   if(raw.some(f=>f.at<order.time && (f.motion||f.acknowledged)))issues.push("Early motion or acknowledgement");
-  // Do not subtract the monotonic stamp from its own projection. Compare
-  // the independent wall residual on every swap with both document samples.
-  // Date.now() truncates to milliseconds. Bracket that read with the two
-  // performance samples and allow 0.5 ms for precision and short-term drift.
   const drift=raw.map(f=>f.wallSkew);
-  if(drift.some(v=>!Number.isFinite(v)||[start,end].some(s=>
-      v<s.wall-device.origin-s.until-0.5 || v>s.wall-device.origin-s.now+1.5)))
+  if(!clock.pair.issue && drift.some(v=>!matchesClock(clock.pair,v)))
     issues.push("Frame and document wall offsets disagree");
   const clockDriftMs=drift.length?Math.max(...drift)-Math.min(...drift):null;
   if(clockDriftMs>2)issues.push("Unstable compositor clock offset");
