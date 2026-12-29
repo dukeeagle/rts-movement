@@ -26,14 +26,10 @@ async function yard(browser, mobile, { stepped = false } = {}) {
   if (stepped) {
     // Install before the game samples performance.now() or starts its RAF.
     await page.clock.install({ time: 0 });
-    await page.clock.pauseAt(60_000);
+    // Keep real frames flowing through touch delivery and group recall.
+    // Only the six-second movement budget needs a paused clock.
   }
   const text = async (id, value) => {
-    if (stepped) {
-      await page.clock.fastForward(120);
-      assert.equal(await page.locator("#" + id).textContent(), value, id);
-      return;
-    }
     await page.waitForFunction(
       ([id, value]) => document.getElementById(id).textContent === value,
       [id, value],
@@ -376,10 +372,17 @@ const trials = [
       await text("count", "60");
       const group = page.locator("#groups button").first();
       await group.tap();
+      // A tap can finish before Chromium dispatches the button click. Require
+      // the visible saved count before replacing the current selection.
+      await page.waitForFunction(
+        () => document.querySelector("#groups button small")?.textContent === "60",
+      );
       await page.touchscreen.tap(60, 438);
       await text("count", "1");
       await group.tap();
       await text("count", "60");
+      await text("countLabel", "selected");
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
       await page.touchscreen.tap(295, 486);
       // The game caps each RAF at 120 ms. Slow software rendering can
       // otherwise exhaust a wall-clock timeout before the squad arrives.
