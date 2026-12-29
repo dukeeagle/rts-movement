@@ -1,6 +1,7 @@
 import { browserChecks } from "./browser-checks.mjs";
 import * as movement from "./src/index.ts";
 import { movementChecks } from "./checks.mjs";
+import { gateSweep } from "./research/gate-sweep.mjs";
 import { formationSweep } from "./research/formation-sweep.mjs";
 import { writeReport } from "./report.mjs";
 
@@ -57,7 +58,21 @@ console.log(
     formations.tested +
     " seeded formations arrived on time",
 );
-writeReport(report, { version: 1, repo: "rts-movement", checks, formations });
+const gates = gateSweep();
+console.log(
+  `${gates.clean}/${gates.tested} gate layouts clean, ${gates.stalled} unfinished, ` +
+    `${gates.reversals} reversing, ${gates.overlaps} overlapping, ${gates.invalid} invalid`,
+);
+writeReport(report, {
+  version: 1,
+  repo: "rts-movement",
+  checks,
+  formations,
+  gates,
+});
+// The diagnostic is more demanding than the local contracts. A wall,
+// speed or waypoint violation always invalidates the run.
+if (gates.invalid) process.exitCode = 1;
 console.log(
   report,
   ...["passed", "failed", "planned", "unrun"].map(

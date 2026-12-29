@@ -14,6 +14,8 @@ export type Agent = Point & {
     march?: "ready" | "queued" | "reserved";
     /** Pace for a tight turn when contacts are enabled. */
     contactPace?: number;
+    /** Half the width of an assigned lane at a paired gate entry. */
+    laneHalfWidth?: number;
     /** End of a generated route, independent of player waypoint semantics. */
     routed?: boolean;
     /** Consecutive blocked steps on this sample, for save/replay. */
@@ -819,6 +821,82 @@ export class Field {
     return null;
   }
 
+  // Leave a final turn open for a neighbor in the same formation.
+  // Only ordinary arrivals can yield. Never move a settled actor, advance
+  // a waypoint or retime a scheduled route.
+  private keepTurnOpen(
+    a: Agent,
+    order: Waypoint,
+    agents: Agent[],
+    dt: number,
+    newDetour: boolean,
+  ) {
+    const d = 2 * this.radius;
+    const center = order.destination;
+    const bend = a.path[0];
+    if (
+      !center ||
+      order.pace ||
+      order.contactPace ||
+      order.march ||
+      !a.speed ||
+      dt <= 0 ||
+      distance(a, order) >= 3 * d ||
+      endpoint(bend) ||
+      bend.pace ||
+      bend.waitTicks ||
+      bend.march
+    )
+      return;
+
+    for (const b of agents) {
+      const seat = b.path[0];
+      if (
+        b.path.length !== 1 ||
+        !seat?.destination ||
+        seat.destination.x !== center.x ||
+        seat.destination.y !== center.y ||
+        seat.pace ||
+        seat.contactPace ||
+        seat.march ||
+        seat.waitTicks ||
+        !b.speed ||
+        distance(order, seat) >= 2 * d
+      )
+        continue;
+      const left = distance(b, seat);
+      if (!newDetour) {
+        // Two neighbors can each cover the other's next step. Give the
+        // one clearing the bend a body length to leave the occupied slot.
+        if (
+          left >= d ||
+          distance(a, seat) >= d ||
+          distance(a, b) > d + 1e-6 ||
+          distance(b, bend) >= d
+        )
+          continue;
+        seat.waitTicks = Math.ceil(d / (dt * a.speed));
+        return;
+      }
+      // A newly planned detour can pass through the last opening into
+      // a crowded rank. Defer an incoming neighbor whose slot it crosses
+      // until the detouring actor is expected to reach its own slot.
+      if (left < d || !a.path.some((p) => distance(p, seat) < d)) continue;
+      const parked = agents.filter(
+        (u) => !u.path.length && distance(u, order) < 2 * d,
+      );
+      if (parked.length < 3) continue;
+      let length = 0,
+        prev: Point = a;
+      for (const point of a.path) {
+        length += distance(prev, point);
+        prev = point;
+      }
+      const delay = length / a.speed - left / b.speed;
+      if (delay > 0) seat.waitTicks = Math.ceil(delay / dt);
+    }
+  }
+
   // Return a short, visible exit from square body clearances before a
   // detour on the temporary field. The input point stays on this field.
   leaveContact(start: Point, obstacles: readonly Point[], field: Field) {
@@ -1325,17 +1403,42 @@ export class Field {
     }
   }
 
+  // Crossing from the side facing oncoming traffic can block the exit
+  // for both groups. Keep the bend until the center is inside that edge.
+  private outsideLane(start: Point, u: Agent) {
+    const [entry, exit] = u.path;
+    if (!entry.laneHalfWidth || !exit?.pace) return false;
+    const dx = exit.x - entry.x,
+      dy = exit.y - entry.y;
+    const x = start.x - entry.x,
+      y = start.y - entry.y;
+    return y * dx - x * dy > entry.laneHalfWidth * length2D(dx, dy);
+  }
+
   // A sideways shove can leave a file past the entry yet over a stride
   // away from it. Walking back to that sample repeats the same collision.
   // Keep the outgoing leg when the miss is chiefly sideways and clear.
   private enteredLane(a: Agent, s: Motion) {
-    const entry = s.goal, exit = a.path[0];
-    if (!entry?.pace || !exit?.pace || endpoint(entry) || endpoint(exit) ||
-        !s.order?.contactPace || s.order.pace || s.order.march) return false;
-    const dx = exit.x - entry.x, dy = exit.y - entry.y;
-    const x = a.x - entry.x, y = a.y - entry.y;
+    const entry = s.goal,
+      exit = a.path[0];
+    if (
+      !entry?.pace ||
+      !exit?.pace ||
+      endpoint(entry) ||
+      endpoint(exit) ||
+      !s.order?.contactPace ||
+      s.order.pace ||
+      s.order.march
+    )
+      return false;
+    const dx = exit.x - entry.x,
+      dy = exit.y - entry.y;
+    const x = a.x - entry.x,
+      y = a.y - entry.y;
     const along = x * dx + y * dy;
-    return along >= 0 && Math.abs(x * dy - y * dx) > along && this.visible(a, exit);
+    return (
+      along >= 0 && Math.abs(x * dy - y * dx) > along && this.visible(a, exit)
+    );
   }
 
   // A push at a wall can leave the next bend hidden. Repair just that
@@ -1427,38 +1530,94 @@ export class Field {
       }
     }
 
-    // Four equal files moving in lockstep can seal both exits.
-    // Stagger the outer leaders by one body so a turning rank can pass.
-    const speed = f.units[0].unit.speed;
-    const balanced =
-      two && lanes.size === 4 && [...lanes.values()].every(
-        (lane) =>
-          4 * lane.length === f.units.length + b.units.length &&
-          lane.every(({ unit }) => unit.speed === speed),
-      );
-    // The far ranks enter first. Leave one body at approach pace
-    // between entries. Once inside, each file can use full speed,
-    // so cap the interval at two bodies to avoid runaway delays.
-    for (const lane of lanes.values()) {
+    for (const lane of lanes.values())
       lane.sort(
         (a, b) =>
           a.depth - b.depth || a.travel - b.travel || a.unit.id - b.unit.id,
       );
+
+    // Project each file's ordinary gate timing before slowing either side.
+    // Include the area where the opposing front will turn toward its
+    // slots. The two groups can meet there even if the gate has cleared.
+    const times = (entry: number, direction: 1 | -1, opposing: FileGroup) => {
+      const edge =
+        Math.min(...opposing.units.map((m) => direction * m.slot[x])) - d;
+      let approach = Infinity,
+        enter = Infinity,
+        clear = 0,
+        speed = Infinity;
+      for (const lane of lanes.values()) {
+        if (lane[0].start[x] !== entry) continue;
+        let arrival = 0;
+        for (const { unit, travel } of lane) {
+          speed = Math.min(speed, unit.speed);
+          approach = Math.min(
+            approach,
+            (edge - direction * unit[x]) / unit.speed,
+          );
+          enter = Math.min(enter, (direction * (entry - unit[x])) / unit.speed);
+          arrival = Math.max(arrival, travel / unit.speed);
+          clear = Math.max(clear, arrival + (last - first) / unit.speed);
+          arrival += d / Math.max(travel / arrival, unit.speed / 2);
+        }
+      }
+      return { approach, enter, clear, speed };
+    };
+
+    let limit = Infinity;
+    let stagger = false;
+    if (two && lanes.size === 4) {
+      const near = times(first, 1, b),
+        far = times(last, -1, f);
+      const [early, late] = near.enter < far.enter ? [near, far] : [far, near];
+      if (early.clear >= late.approach) {
+        // With both groups inside, match speed through the shared turns.
+        // If only the approach overlaps, let the early front reach the
+        // opposite post as the late group starts entering.
+        limit = Math.min(early.speed, late.speed);
+        if (early.clear < late.enter)
+          limit =
+            early.speed > late.speed
+              ? Math.max(
+                  limit,
+                  (early.enter * early.speed + last - first) / late.enter,
+                )
+              : Infinity;
+      }
+      // Keep the original equal-file stagger when the groups are independent.
+      if (limit === Infinity)
+        stagger = [...lanes.values()].every(
+          (lane) =>
+            4 * lane.length === f.units.length + b.units.length &&
+            lane.every(({ unit }) => unit.speed === early.speed),
+        );
+    }
+
+    // Offset outer leaders by a lane. Keep the same minimum clearance
+    // fore and aft as between the lanes. The exit restores slot timing.
+    const paired = limit < Infinity;
+    const spacing = paired ? d + 2 * cornerMargin : d;
+    for (const lane of lanes.values()) {
       const lead = lane[0];
       const outside = Math.abs(lead.start[y] - center) > pitch;
-      let arrival = balanced && outside
-        ? lead.travel / speed + d / speed
-        : 0;
+      let arrival = 0;
+      if (outside && paired)
+        arrival = (lead.travel + pitch) / Math.min(limit, lead.unit.speed);
+      else if (outside && stagger)
+        arrival = lead.travel / lead.unit.speed + d / lead.unit.speed;
       for (const { unit, end, start, exit, travel } of lane) {
-        arrival = Math.max(arrival, travel / unit.speed);
-        const pace = Math.min(unit.speed, travel / arrival);
+        const speed = Math.min(limit, unit.speed);
+        arrival = Math.max(arrival, travel / speed);
+        const pace = Math.min(speed, travel / arrival);
         unit.path.splice(
           0,
           end,
-          { ...start, pace },
-          { ...exit, pace: unit.speed },
+          paired
+            ? { ...start, pace, laneHalfWidth: pitch / 2 }
+            : { ...start, pace },
+          { ...exit, pace: speed },
         );
-        arrival += d / Math.max(pace, unit.speed / 2);
+        arrival += spacing / Math.max(pace, speed / 2);
       }
     }
 
@@ -1689,6 +1848,7 @@ export class Field {
               distance(start, start.goal) < diameter &&
               distance(start.goal, other) < diameter &&
               distance(p, start.goal) + 1e-6 >= distance(start, start.goal) &&
+              !this.outsideLane(start, u) &&
               u.path.some(endpoint) &&
               this.visible(p, u.path[1], -grazing)
             ) {
@@ -1748,13 +1908,23 @@ export class Field {
               endpoint(bend) ||
               distance(a, bend) <= this.radius ||
               (a.x - bend.x) * (next.x - bend.x) +
-                (a.y - bend.y) * (next.y - bend.y) < 0 ||
+                (a.y - bend.y) * (next.y - bend.y) <
+                0 ||
               !this.visible(a, next, -grazing)
             )
               break;
             a.path.shift();
           }
         }
+        if (
+          !rule &&
+          s.goal &&
+          s.order?.destination &&
+          a.path.length > 1 &&
+          a.path.at(-1) === s.order &&
+          distance(s, a) < 1e-7
+        )
+          this.keepTurnOpen(a, s.order, agents, dt, s.goal === s.order);
         if (s.goal) this.repairBend(a, agents);
       }
       return;
