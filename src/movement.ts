@@ -843,6 +843,46 @@ export class Field {
     const path = this.route(a, slot);
     if (path.length === 1) return path;
   }
+  // A post prevents a sidestep, and the next stride hits both allies
+  // in front even when a replan has just reset the wait counter.
+  pinnedAtPost(
+    leader: Agent,
+    rear: Agent,
+    target: Agent,
+    neighbors: readonly Agent[],
+    friendly: (id: number) => boolean,
+  ) {
+    const gap = distance(rear, target);
+    if (
+      !gap ||
+      rear.path.length !== 1 ||
+      distance(rear.path[0], target) ||
+      !this.clearLine(rear, target)
+    )
+      return false;
+    const dx = target.x - rear.x,
+      dy = target.y - rear.y;
+    const side = (n: Point) => (n.x - rear.x) * dy - (n.y - rear.y) * dx;
+    const out = (Math.sign(side(leader)) * leader.speed) / 60 / gap;
+    if (this.valid({ x: leader.x + dy * out, y: leader.y - dx * out }))
+      return false;
+    const k = rear.speed / 60 / gap;
+    const next = { x: rear.x + dx * k, y: rear.y + dy * k };
+    const diameter = this.radius * 2;
+    return (
+      distance(next, leader) < diameter &&
+      neighbors.some(
+        (n) =>
+          n !== leader &&
+          !n.path.length &&
+          friendly(n.id) &&
+          distance(n, leader) <= diameter + 1e-10 &&
+          distance(next, n) < diameter &&
+          side(n) * side(leader) < 0,
+      )
+    );
+  }
+
   // A rear fighter trapped against terrain cannot sidestep outward.
   // The front fighter must have a clear lane all the way to body contact.
   closeFile(
@@ -2531,9 +2571,11 @@ export class Field {
       exit = a.path[pending ? 1 : 0];
     if (
       !entry?.pace ||
-      !exit?.pace ||
+      !exit ||
       endpoint(entry) ||
-      endpoint(exit) ||
+      // A consumed exit marker leads straight to the assigned slot.
+      // Keep that slot and all queued destinations on the path.
+      ((pending || !exit.destination) && (!exit.pace || endpoint(exit))) ||
       !s.order?.contactPace ||
       s.order.pace ||
       s.order.march
@@ -2546,18 +2588,23 @@ export class Field {
     const along = x * dx + y * dy;
     const side = Math.abs(x * dy - y * dx);
     if (pending) {
-      // A file can push a rider right past the marker. Only continue
-      // once a whole body inside the assigned lane, never from the
-      // adjacent file or the far side of a post.
+      // Normally require a whole body inside the assigned lane. A
+      // sideways shove can also carry a rider across the post face
+      // while pushing it farther from a marker already within stride.
       const span = length2D(dx, dy);
-      return (
-        s.budget > 0 &&
-        !!entry.laneHalfWidth &&
-        span > 0 &&
-        along >= 2 * this.radius * span &&
-        side <= entry.laneHalfWidth * span &&
-        this.visible(a, exit)
-      );
+      if (
+        !s.budget ||
+        !entry.laneHalfWidth ||
+        !span ||
+        side > entry.laneHalfWidth * span
+      )
+        return false;
+      if (along < 2 * this.radius * span) {
+        if (along < cornerMargin * span || side <= along) return false;
+        const before = distance(s, entry);
+        if (before > s.budget || distance(a, entry) <= before) return false;
+      }
+      return this.visible(a, exit);
     }
     return along >= 0 && side > along && this.visible(a, exit);
   }

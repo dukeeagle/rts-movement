@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { gateStress, gateTurns } from "./research/gate-sweep.mjs";
+import { gateSweep, gateStress, gateTurns } from "./research/gate-sweep.mjs";
 import { spawn } from "./demo/rooms.js";
 
 const roster = spawn(60);
@@ -423,9 +423,13 @@ const trials = [
           [40024, 27, 1557],
           [30095, 5, 900],
           [30125, 22, 530],
+          [303, 31, 185],
+          [1255, 3, 149],
+          [40033, 3, 146],
         ]) {
-          const { replay, facing } = (id < 40000 ? gateStress : gateTurns)({ case: id, facing: true });
-          if ([40024, 30095, 30125].includes(id))
+          const sweep = id < 30000 ? gateSweep : id < 40000 ? gateStress : gateTurns;
+          const { replay, facing } = sweep({ case: id, facing: true });
+          if ([40024, 30095, 30125, 303, 1255, 40033].includes(id))
             assert.equal(facing.windows, 0, "Repeated turns during a detour " + id);
           assert.equal(replay.missing, 0, "Unfinished crossing " + id);
           if ([40002, 40010, 40011, 40013, 40032, 40068].includes(id))
@@ -435,7 +439,7 @@ const trials = [
           await viewer.goto(url.href);
           await viewer.locator("#film:enabled").waitFor();
           const scrub = viewer.locator("#scrub");
-          const count = replay.n + replay.otherN;
+          const count = replay.n + (replay.otherN ?? replay.n);
           assert.equal(await scrub.inputValue(), String(tick));
           assert.equal(Number(await scrub.getAttribute("max")), replay.tick);
           const image = () =>
