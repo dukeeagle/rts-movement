@@ -20,6 +20,8 @@ export type Agent = Point & {
     routed?: boolean;
     /** Consecutive blocked steps on this sample, for save/replay. */
     blockedTicks?: number;
+    /** Avoid circling a structure between the same parked neighbors. */
+    bypass?: Point;
     /** A wall bend was inserted before this pursuit sample after contact. */
     repairedBend?: Point;
     /** Last short lateral step on this pursuit leg, for contact recovery. */
@@ -46,6 +48,7 @@ type Motion = Point & {
   budget: number;
 };
 type Contact = { i: number; j: number; x: number; y: number; span: number };
+const slotSpacing = (form: Formation) => (form === "staggered" ? 0.89 : 0.69);
 const endpoint = (p: Waypoint) => p.destination || p.routed;
 // A mixed file can carry two speeds. In a crowd the outside ranks
 // must pass the bend before the rear ranks close their slots.
@@ -309,6 +312,26 @@ export class Field {
           if (this.valid(p)) this.corners.push(p);
         }
   }
+  // Copy the walking surface, adding temporary obstacles for this route.
+  // Static obstacles already include the walker's radius.
+  withBodies(bodies: readonly Rect[]): Field {
+    const d = 2 * this.radius;
+    return new Field(
+      this.halfWidth,
+      this.halfHeight,
+      [
+        ...this.obstacles.map(({ x, y, w, h }) => ({
+          x,
+          y,
+          w: w - d,
+          h: h - d,
+        })),
+        ...bodies,
+      ],
+      this.radius,
+    );
+  }
+
   private nearby(x: number, y: number) {
     const n = this.divisions;
     return n
@@ -335,14 +358,16 @@ export class Field {
       xs.push(r.x - r.w / 2 - 1e-6, r.x + r.w / 2 + 1e-6);
       ys.push(r.y - r.h / 2 - 1e-6, r.y + r.h / 2 + 1e-6);
     }
-    let best = { x, y }, cost = Infinity;
-    for (const u of xs) for (const v of ys) {
-      const d = (point.x - u) ** 2 + (point.y - v) ** 2;
-      if (d < cost && this.valid({ x: u, y: v })) {
-        cost = d;
-        best = { x: u, y: v };
+    let best = { x, y },
+      cost = Infinity;
+    for (const u of xs)
+      for (const v of ys) {
+        const d = (point.x - u) ** 2 + (point.y - v) ** 2;
+        if (d < cost && this.valid({ x: u, y: v })) {
+          cost = d;
+          best = { x: u, y: v };
+        }
       }
-    }
     return best;
   }
   // Test the physical wall, without the clearance reserved for walking.
@@ -551,13 +576,24 @@ export class Field {
     for (let i = 1; i > 0; i = from[i]) path.unshift(nodes[i]);
     return this.smoothRoute(a, path);
   }
+  // Use the same spacing and tie order for clipped ranks and occupied slots.
+  *slotRing(at: Point, form: Formation, ring = 1) {
+    const gap = slotSpacing(form);
+    for (let i = -ring; i <= ring; i++)
+      for (let j = -ring; j <= ring; j++) {
+        if (Math.max(Math.abs(i), Math.abs(j)) !== ring) continue;
+        const p = { x: at.x + i * gap, y: at.y + j * gap };
+        if (this.valid(p)) yield p;
+      }
+  }
+
   // Stable spatial ordering keeps neighboring troops together across orders.
   order(units: Agent[], at: Point, form: Formation, queue = false, synchronize = false) {
     if (!units.length || !this.valid(at)) return false;
     const n = units.length,
       cols = Math.ceil(Math.sqrt(n * (form === "line" ? 0.24 : 1))),
       rows = Math.ceil(n / cols),
-      gap = form === "staggered" ? 0.89 : 0.69;
+      gap = slotSpacing(form);
     const slots: Point[] = [];
     const cx = clamp(
       at.x,
@@ -592,13 +628,10 @@ export class Field {
       ring <= Math.ceil((2 * Math.max(this.halfWidth, this.halfHeight)) / gap);
       ring++
     ) {
-      for (let i = -ring; i <= ring && slots.length < n; i++)
-        for (let j = -ring; j <= ring && slots.length < n; j++) {
-          if (Math.max(Math.abs(i), Math.abs(j)) !== ring) continue;
-          const p = { x: cx + i * gap, y: cy + j * gap };
-          if (this.valid(p) && !slots.some((q) => distance(q, p) < gap * 0.87))
-            slots.push(p);
-        }
+      for (const p of this.slotRing({ x: cx, y: cy }, form, ring)) {
+        if (!slots.some((q) => distance(q, p) < gap * 0.87)) slots.push(p);
+        if (slots.length === n) break;
+      }
     }
     if (slots.length < n) return false;
     const start = (a: Agent) => (queue ? (a.path.at(-1) ?? a) : a);
@@ -789,6 +822,49 @@ export class Field {
     const path = this.route(a, slot);
     if (path.length === 1) return path;
   }
+  // Two stationary files contest the same opening. If the trailing file
+  // cannot step outward, make the smallest sideways adjustment that gives
+  // it a full diameter. Stay clear of any third body for the entire step.
+  yieldLane(
+    a: Agent,
+    rear: Agent,
+    target: Point,
+    stride: number,
+    neighbors: readonly Agent[],
+  ): Waypoint | undefined {
+    const diameter = 2 * this.radius;
+    if (
+      rear.path.length !== 1 ||
+      rear.path[0].pursuit !== "direct" ||
+      distance(a, rear) > diameter
+    )
+      return;
+    const axis =
+      Math.abs(target.x - a.x) > Math.abs(target.y - a.y) ? "x" : "y";
+    if ((a[axis] - rear[axis]) * (target[axis] - a[axis]) <= 0) return;
+    const across = axis === "x" ? "y" : "x";
+    const span = Math.sign(rear[across] - a[across]) * diameter;
+    const slot: Waypoint = {
+      x: a.x,
+      y: a.y,
+      [across]: rear[across] - span,
+      pursuit: "direct",
+    };
+    if (
+      !span ||
+      distance(a, slot) > stride ||
+      this.valid({ x: rear.x, y: rear.y, [across]: a[across] + span }) ||
+      !this.valid(slot) ||
+      !this.visible(a, slot) ||
+      !this.clearLine(slot, target) ||
+      !this.clearLine(rear, target) ||
+      neighbors.some(
+        (n) => n !== a && n !== rear && distance(a, n) < diameter + stride,
+      )
+    )
+      return;
+    return slot;
+  }
   // Close pursuit targets a reachable spot on the near side of the target.
   // A blocked approach can fan out to either flank without moving the front rank.
   approach(
@@ -849,27 +925,55 @@ export class Field {
       // A nearby teammate can push a forming file towards a visible
       // slot behind a parked body. Cutting across that body would put
       // the same detour back on the next tick and reverse the turn.
-      if (
-        goal === u.path.at(-1) &&
-        goal.destination.x === incoming.destination.x &&
-        goal.destination.y === incoming.destination.y
-      ) {
+      if (goal === u.path.at(-1)) {
+        const same =
+          goal.destination.x === incoming.destination.x &&
+          goal.destination.y === incoming.destination.y;
         const gap = distance(start, incoming);
         const close =
+          same &&
           gap < diameter &&
           distance(goal, incoming) < 2 * diameter &&
           distance(start, u.path[0]) < this.radius;
         const passing =
+          same &&
           gap >= diameter &&
           distance(other, incoming) >= diameter &&
           distance(start, goal) < 3 * diameter;
-        if (close || passing) {
-          const scale = Math.min(1, start.budget / (distance(start, goal) || 1));
-          const step = {
-            x: start.x + (goal.x - start.x) * scale,
-            y: start.y + (goal.y - start.y) * scale,
-          };
-          if (agents.some((a) => !a.path.length && distance(a, step) < diameter)) {
+        // At a parked body a short bend can lead mostly backwards.
+        // Keep that exit against a direct approach if cutting straight
+        // to our slot would immediately hit the same body. Two detours
+        // still need to pass each other.
+        const bend = u.path[0];
+        const dx = goal.x - start.x,
+          dy = goal.y - start.y;
+        const x = bend.x - start.x,
+          y = bend.y - start.y;
+        const backing =
+          towards === incoming &&
+          !bend.pace &&
+          !bend.contactPace &&
+          !bend.march &&
+          !goal.pace &&
+          !goal.contactPace &&
+          !goal.march &&
+          !goal.waitTicks &&
+          distance(start, bend) < this.radius &&
+          x * dx + y * dy < -Math.abs(x * dy - y * dx);
+        if (close || passing || backing) {
+          const scale = Math.min(
+            1,
+            start.budget / (distance(start, goal) || 1),
+          );
+          const step = { x: start.x + dx * scale, y: start.y + dy * scale };
+          const blocks = (a: Agent) =>
+            !a.path.length && distance(a, step) < diameter;
+          if (
+            backing &&
+            agents.some((a) => blocks(a) && distance(a, bend) >= diameter)
+          )
+            return;
+          if ((close || passing) && agents.some(blocks)) {
             if (close) {
               if (distance(step, u.path[0]) < distance(start, u.path[0]))
                 return;
@@ -1206,7 +1310,7 @@ export class Field {
           // would block the file, so clear both bodies to the outside
           // of the nearer turn. Only pause if the exit is open.
           const other = closing.path.at(-1)!;
-          const scale = 2 * d / distance(seat, other);
+          const scale = (2 * d) / distance(seat, other);
           const via = {
             x: u.x + (seat.x - other.x) * scale,
             y: u.y + (seat.y - other.y) * scale,
@@ -1533,9 +1637,34 @@ export class Field {
         (a) =>
           a !== u &&
           (!a.path.length || (contact === "blocked" && a === blocker)) &&
-          distance(start, a) < 3 * d &&
+          (distance(start, a) < 3 * d ||
+            (a.x === goal.bypass?.x && a.y === goal.bypass.y)) &&
           !coversGoal(a),
       );
+      // A partial rank sends the bypass back through a neighbor just
+      // outside the search radius. Finish the row of parked bodies whose
+      // clearances overlap before committing a long march to either side.
+      if (
+        mode === "parked" &&
+        goal.destination &&
+        !goal.march &&
+        !this.valid({
+          x: start.x + ((goal.x - start.x) * d) / remaining,
+          y: start.y + ((goal.y - start.y) * d) / remaining,
+        })
+      ) {
+        const rank = new Set(obstacles);
+        for (const p of rank)
+          for (const a of agents)
+            if (
+              !a.path.length &&
+              !rank.has(a) &&
+              distance(p, a) < 2 * d &&
+              !coversGoal(a)
+            )
+              rank.add(a);
+        obstacles = [...rank];
+      }
       if (seat && !coversGoal(seat)) obstacles.push(seat);
       if (!obstacles.length) return false;
     } else {
@@ -1631,6 +1760,20 @@ export class Field {
     if (leg.length && goal.pursuit) {
       u.path[end] = { ...goal, routed: true, pursuit: "detour" };
       delete u.path[end].slip;
+    } else if (
+      !goal.destination &&
+      mode === "parked" &&
+      !local &&
+      !goal.pursuit
+    ) {
+      // The opposite side of a wall can be more than three body widths
+      // away. Keep the previous blocker in the next search only while it
+      // remains parked. A new order gets a fresh endpoint.
+      u.path[end] = {
+        ...goal,
+        routed: true,
+        bypass: { x: blocker.x, y: blocker.y },
+      };
     } else if (!goal.destination && !goal.routed)
       u.path[end] = { ...goal, routed: true };
     u.path.splice(
@@ -1770,6 +1913,32 @@ export class Field {
     if (order && center) {
       // Include bends near the final slot, never a queued waypoint.
       const remaining = distance(a, order);
+      // A stationary neighbor can wedge a long march against terrain.
+      // After a body length of denied motion, retry the current leg
+      // with exact clearance faces. Leave reservations and queues intact.
+      if (
+        head !== order &&
+        remaining >= 6 * d &&
+        !this.travel &&
+        !order.march &&
+        !order.contactPace
+      ) {
+        const ticks = (head.blockedTicks ?? 0) + 1;
+        if (ticks * step < d) {
+          head.blockedTicks = ticks;
+          return;
+        }
+        delete head.blockedTicks;
+        for (const b of agents) {
+          if (
+            !b.path.length &&
+            distance(a, b) <= d &&
+            this.detour(a, a, b, agents, "formation")
+          )
+            return;
+        }
+        return;
+      }
       if (
         this.travel ||
         order !== a.path.at(-1) ||
@@ -1869,12 +2038,23 @@ export class Field {
         return (
           !!other.routed && distance(b, other) < d && distance(a, other) < d
         );
+      if (a.id <= b.id) return false;
+      const opposed = (u: Point, v: Point) =>
+        (u.x - a.x) * (v.x - b.x) + (u.y - a.y) * (v.y - b.y) < 0;
+      // Small curve samples can face the same direction at the instant
+      // two opposing patrols meet. Test the destinations when our next
+      // step is inside their body. Leave combat pursuit to the planner.
+      if (order?.routed && !order.pursuit && distance(b, head) < d) {
+        const incoming = b.path.find(endpoint);
+        if (
+          incoming?.routed &&
+          !incoming.pursuit &&
+          (opposed(head, other) || opposed(order, incoming))
+        )
+          return true;
+      }
       return (
-        a.id > b.id &&
-        (head.x - a.x) * (other.x - b.x) + (head.y - a.y) * (other.y - b.y) <
-          0 &&
-        // The next bend can already be under us even if our own next
-        // sample lies much farther down the path.
+        opposed(head, other) &&
         (distance(a, other) < d ||
           (distance(a, head) < d &&
             distance(b, other) < d &&

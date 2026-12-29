@@ -132,6 +132,84 @@ function checkContactRecovery(Field) {
     }
   }
 
+  // Both patrols have a bend inside the other unit's body. Their end
+  // points lead in opposite directions around the same corner. Clearing
+  // one bend at a time used to leave the lower ID pinned indefinitely.
+  for (const sign of [-1, 1]) for (const id of [1, 2]) {
+    const field = new Field(9, 9, [{ x: 0, y: -1.225, w: 0.58, h: 1.95 }]);
+    const a = unit(id, -sign * 0.144, 0.254, 1.25);
+    const b = unit(3 - id, sign * 0.2872, 0.001, 1.25);
+    const east = { x: sign * 3.42, y: 0.975, routed: true };
+    const west = { x: -sign * 4.155, y: -3.85, routed: true };
+    a.path = [{ x: sign * 0.757, y: 0.332 }, east];
+    b.path = [
+      { x: -sign * 0.259, y: 0.103 },
+      { x: -sign * 0.403, y: 0.091 },
+      { x: -sign * 0.57, y: 0.045 },
+      west,
+    ];
+    run(field, [a, b], 650);
+    assert(!a.path.length && !b.path.length);
+    assert(gap(a, east) < field.radius / 2 && gap(b, west) < field.radius / 2);
+  }
+
+  // A wall and four parked neighbors leave less than the usual corner
+  // padding between their clearances. Retry the paced bend only after
+  // contact persists. The exact first slot must precede the queued leg.
+  {
+    const walls = [{ x: -0.49, y: -0.75, w: 1.25, h: 1 }];
+    const field = new Field(15, 15, walls);
+    const group = [[0, 0], [-0.38, 0.325], [-0.013, 0.665], [0.612, 0.553], [0.484, -0.455]]
+      .map(([x, y], i) => unit(i + 1, x, y, 1.25));
+    const mover = group[0], first = { x: -5, y: 4 }, last = { x: -7, y: 4 };
+    const pace = 1.12;
+    mover.path = [{ x: -4, y: 3, pace }, { ...first, pace, destination: first }];
+    assert(field.order([mover], last, "line", true));
+    const reserved = structuredClone(group);
+    reserved[0].path[1].march = "reserved";
+    run(field, reserved, 60);
+    assert.equal(reserved[0].path[1]?.march, "reserved");
+    run(field, group, 12);
+    const saved = JSON.parse(JSON.stringify(group));
+    let visited = false;
+    for (let tick = 0; tick < 620 && mover.path.length; tick++) {
+      const budget = (visited ? mover.speed : pace) / 60;
+      const before = { x: mover.x, y: mover.y };
+      run(field, group, 1);
+      assert(gap(mover, before) <= budget + 1e-8);
+      for (const other of group.slice(1)) assert(gap(mover, other) >= 2 * field.radius * (1 - 1e-4) - 1e-8);
+      if (gap(mover, first) <= mover.speed / 60) visited = true;
+    }
+    assert(visited && !mover.path.length && gap(mover, last) < 1e-8);
+    run(new Field(15, 15, walls), saved, 620);
+    assert.deepEqual(group, saved);
+  }
+
+  // At the end of a wall the local view misses the tail of a parked
+  // rank. Seeing alternating halves used to send the mover in circles.
+  {
+    const wall = [{ x: -1, y: 0.25, w: 1.5, h: 1 }];
+    const field = new Field(12, 12, wall);
+    const mover = unit(1, 0, 0);
+    const rank = Array.from({ length: 5 }, (_, i) => unit(i + 2, i * 0.5, 0.8 + i * 0.4));
+    const before = structuredClone(rank);
+    const first = { x: -5, y: 5 }, last = { x: -6, y: 5 };
+    assert(field.order([mover], first, "line"));
+    assert(field.order([mover], last, "line", true));
+    let visited = false;
+    const group = [mover, ...rank];
+    run(field, group, 30);
+    const saved = JSON.parse(JSON.stringify(group));
+    for (let i = 0; i < 300 && mover.path.length; i++) {
+      run(field, group, 1);
+      if (gap(mover, first) <= mover.speed / 60) visited = true;
+    }
+    assert(visited && gap(mover, last) < 1e-8 && !mover.path.length);
+    assert.deepEqual(rank, before);
+    run(new Field(12, 12, wall), saved, 300);
+    assert.deepEqual(saved, group);
+  }
+
   // Four bodies from a queued turn. The second walker used to erase
   // its detour and flip by 69 degrees every tick beside the parked pair.
   {
