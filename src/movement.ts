@@ -822,6 +822,84 @@ export class Field {
     return null;
   }
 
+  private remainingLength(a: Agent) {
+    let length = 0,
+      prev: Point = a;
+    for (const point of a.path) {
+      length += distance(prev, point);
+      prev = point;
+    }
+    return length;
+  }
+
+  // Adjacent body clearances can close a ring around an interior slot.
+  // A closed ring needs overlapping neighbors all the way around, with
+  // no angular gap of half a turn or more.
+  private enclosedSlot(slot: Point, ring: Point[]) {
+    const reach = 4 * this.radius;
+    if (ring.length < 3) return false;
+    const angle = (p: Point) => bearing(p.y - slot.y, p.x - slot.x);
+    ring.sort((a, b) => angle(a) - angle(b));
+    return ring.every((a, i) => {
+      const b = ring[(i + 1) % ring.length];
+      return (
+        distance(a, b) < reach &&
+        (a.x - slot.x) * (b.y - slot.y) > (a.y - slot.y) * (b.x - slot.x)
+      );
+    });
+  }
+
+  // A final rank can permanently close a ring around an empty slot.
+  // Yield on approach only if a neighbor outside the ring has a detour
+  // through this seat and the parked bodies alone still leave a gap.
+  private leaveOpening(u: Agent, seat: Waypoint, agents: Agent[], dt: number) {
+    const center = seat.destination,
+      d = 2 * this.radius;
+    if (
+      !center ||
+      seat.pace ||
+      seat.contactPace ||
+      seat.march ||
+      u.path[0].waitTicks ||
+      !u.speed ||
+      dt <= 0
+    )
+      return;
+    for (const a of agents) {
+      if (a === u || !a.speed || a.path.length < 2 || a.path[0].waitTicks)
+        continue;
+      const order = a.path.at(-1)!;
+      if (
+        !order.destination ||
+        order.pace ||
+        order.contactPace ||
+        order.march ||
+        order.destination.x !== center.x ||
+        order.destination.y !== center.y ||
+        distance(seat, order) >= 2 * d ||
+        distance(a, order) <= 2 * d ||
+        distance(a, order) > 6 * d ||
+        a.path.find(endpoint) !== order ||
+        !a.path.some((p) => distance(p, seat) < d)
+      )
+        continue;
+      const parked = agents.filter(
+        (p) => !p.path.length && distance(p, order) < 2 * d,
+      );
+      if (
+        parked.length < 3 ||
+        !this.enclosedSlot(order, [...parked, seat]) ||
+        this.enclosedSlot(order, parked)
+      )
+        continue;
+      // Allow a body of clearance on either side of the turn.
+      u.path[0].waitTicks = Math.ceil(
+        (this.remainingLength(a) + 2 * d) / (a.speed * dt),
+      );
+      return;
+    }
+  }
+
   // Leave a final turn open for a neighbor in the same formation.
   // Only ordinary arrivals can yield. Never move a settled actor, advance
   // a waypoint or retime a scheduled route.
@@ -876,6 +954,29 @@ export class Field {
           distance(b, bend) >= d
         )
           continue;
+        // Freezing on contact can seal a wedge between two parked
+        // neighbors. Where space allows, step away from the occupied
+        // bend and touching bodies before yielding. The same collision
+        // and walking budget as any other waypoint apply on the next tick.
+        let x = b.x - a.x,
+          y = b.y - a.y;
+        for (const p of agents) {
+          if (p.path.length || distance(b, p) > d + 1e-6) continue;
+          x += b.x - p.x;
+          y += b.y - p.y;
+        }
+        const span = length2D(x, y);
+        if (span > 1e-6) {
+          const scale = this.radius / span;
+          const via = { x: b.x + x * scale, y: b.y + y * scale };
+          if (
+            this.valid(via) &&
+            this.visible(b, via) &&
+            this.visible(via, seat) &&
+            agents.every((p) => p === b || distance(via, p) >= d)
+          )
+            b.path.unshift(via);
+        }
         seat.waitTicks = Math.ceil(d / (dt * a.speed));
         return;
       }
@@ -887,13 +988,7 @@ export class Field {
         (u) => !u.path.length && distance(u, order) < 2 * d,
       );
       if (parked.length < 3) continue;
-      let length = 0,
-        prev: Point = a;
-      for (const point of a.path) {
-        length += distance(prev, point);
-        prev = point;
-      }
-      const delay = length / a.speed - left / b.speed;
+      const delay = this.remainingLength(a) / a.speed - left / b.speed;
       if (delay > 0) seat.waitTicks = Math.ceil(delay / dt);
     }
   }
@@ -1108,15 +1203,57 @@ export class Field {
     return false;
   }
 
+  // A file can get pushed past its entry against a staggered post,
+  // then try to double back into its followers. Allow time to clear
+  // both turns and the passage before asking that file to yield.
+  private clearEntry(a: Agent, stride: number, agents: Agent[]) {
+    const [entry, exit] = a.path;
+    if (!exit?.pace || endpoint(exit)) return;
+    const d = 2 * this.radius;
+    const dx = exit.x - entry.x,
+      dy = exit.y - entry.y;
+    const along = (a.x - entry.x) * dx + (a.y - entry.y) * dy;
+    if (along <= 1e-6 || this.visible(a, exit, -grazing)) {
+      if (entry.blockedTicks) delete entry.blockedTicks;
+      return;
+    }
+
+    const ticks = (entry.blockedTicks ?? 0) + 1;
+    if (ticks * stride < distance(entry, exit) + 2 * d) {
+      entry.blockedTicks = ticks;
+      return;
+    }
+    delete entry.blockedTicks;
+    // Only move the intermediate bend. Retain clearance at the corner
+    // and keep both visible legs, the same pace, exit and assigned slot.
+    const via = {
+      x: dx ? a.x - Math.sign(dx) * cornerMargin : entry.x,
+      y: dy ? a.y - Math.sign(dy) * cornerMargin : entry.y,
+    };
+    if (this.valid(via) && this.visible(a, via) && this.visible(via, exit))
+      a.path[0] = { ...entry, ...via };
+    for (const b of agents) {
+      const [turn, next] = b.path;
+      if (
+        b === a ||
+        !turn?.laneHalfWidth ||
+        turn.waitTicks ||
+        next?.x !== exit.x ||
+        next.y !== exit.y ||
+        (b.x - a.x) * dx + (b.y - a.y) * dy >= 0 ||
+        distance(a, b) > d + 1e-6
+      )
+        continue;
+      turn.waitTicks = Math.ceil(d / stride);
+    }
+  }
+
   private recoverContact(a: Agent, agents: Agent[], step: number) {
     const head = a.path[0],
       d = 2 * this.radius;
     if (!step || (a.path.length === 1 && distance(a, head) <= d)) return;
-    if (
-      a.path.length > 1 &&
-      !a.path.find(endpoint)?.routed
-    )
-      return;
+    if (head.laneHalfWidth) return this.clearEntry(a, step, agents);
+    if (a.path.length > 1 && !a.path.find(endpoint)?.routed) return;
     // A stalled rider can rest just outside exact contact between two
     // parked bodies. At opposing bends only the higher ID steps aside.
     const blockers = agents.filter((b) => {
@@ -1281,7 +1418,7 @@ export class Field {
     const d = 2 * this.radius;
     const clearance = d - d * 1e-4;
     const slides = 6;
-    let brakes = 8;
+    let brakes = slides + 8;
     // After a few passes, only shorten steps. Otherwise a wall can keep
     // transferring pressure back and forth across the same rank.
     const adjust = (
@@ -1335,7 +1472,7 @@ export class Field {
       // movement needs braking. Pass that pressure back through the ranks.
       const parked = start.order?.destination && !steps[j].goal;
       if ((file || parked) && excess < start.budget) {
-        brakes = 2 * slides;
+        brakes = 3 * slides;
         const amount = approach * Math.min(1, excess / total);
         const p = { x: a.x + nx * amount, y: a.y + ny * amount };
         if (this.valid(p) && this.visible(start, p)) {
@@ -1354,7 +1491,11 @@ export class Field {
         a.y = start.y;
       }
     };
-    for (let pass = 0; pass < slides + brakes; pass++) {
+    // Neighboring corrections can transfer pressure back into a pair
+    // on the final pass. If the ordinary solve still has a conflict,
+    // stop only inward motion. A stopped body cannot restart this tick,
+    // so after at most one extra pass per actor no pressure can remain.
+    for (let pass = 0; pass < slides + brakes + agents.length; pass++) {
       const braking = pass >= slides;
       if (!braking) {
         // Drop backward impulses on automatic approaches. A stationary
@@ -1396,6 +1537,18 @@ export class Field {
         const excess = first + second - (braking ? Math.max(0, free) : free);
         if (excess < 1e-9) continue;
         const total = Math.max(0, first) + Math.max(0, second);
+        if (pass >= slides + brakes) {
+          if (first > 0) {
+            a.x = steps[i].x;
+            a.y = steps[i].y;
+          }
+          if (second > 0) {
+            b.x = steps[j].x;
+            b.y = steps[j].y;
+          }
+          changed = true;
+          continue;
+        }
         adjust(i, j, nx, ny, first, total, excess, braking);
         adjust(j, i, -nx, -ny, second, total, excess, braking);
         changed = true;
@@ -1863,7 +2016,24 @@ export class Field {
         }
         if (!touched) break;
       }
-      if (pairs.length) this.settle(agents, before, pairs);
+      const bendTolerance = 0.001;
+      if (pairs.length) {
+        // A correction can leave a consumed turn just outside this
+        // stride. Shorten that move along its already visible segment,
+        // reserving the distance needed to reach the turn.
+        for (let i = 0; i < agents.length; i++) {
+          const s = before[i],
+            u = agents[i];
+          if (!s.goal?.destination || s.goal === u.path[0]) continue;
+          const excess = distance(u, s.goal) - s.budget;
+          if (excess <= 0 || excess > bendTolerance) continue;
+          const left = Math.max(0, s.budget - distance(s, s.goal));
+          const scale = Math.min(1, left / (distance(s, u) || 1));
+          u.x = s.x + (u.x - s.x) * scale;
+          u.y = s.y + (u.y - s.y) * scale;
+        }
+        this.settle(agents, before, pairs);
+      }
       for (let i = 0; i < agents.length; i++) {
         const a = agents[i],
           s = before[i];
@@ -1873,7 +2043,9 @@ export class Field {
         if (
           s.goal &&
           s.length > a.path.length &&
-          ((distance(a, s.goal) > s.budget + 0.001 && !this.enteredLane(a, s)) ||
+          ((distance(a, s.goal) >
+            s.budget + (endpoint(s.goal) ? 1e-7 : bendTolerance) &&
+            !this.enteredLane(a, s)) ||
             (s.order?.pursuit &&
               !endpoint(s.goal) &&
               a.path.length &&
@@ -1894,7 +2066,8 @@ export class Field {
           if (
             moved < 1e-6 ||
             (moved < s.budget * 0.1 &&
-              distance(a, s.order ?? a.path.at(-1)!) < 2 * diameter)
+              (s.goal.laneHalfWidth ||
+                distance(a, s.order ?? a.path.at(-1)!) < 2 * diameter))
           )
             this.recoverContact(a, agents, s.budget);
           else if (s.goal.blockedTicks) delete s.goal.blockedTicks;
@@ -1926,6 +2099,15 @@ export class Field {
           distance(s, a) < 1e-7
         )
           this.keepTurnOpen(a, s.order, agents, dt, s.goal === s.order);
+        if (
+          !rule &&
+          s.goal &&
+          s.order?.destination &&
+          a.path.at(-1) === s.order &&
+          distance(a, s.order) <= 2 * diameter &&
+          distance(a, s.order) >= diameter
+        )
+          this.leaveOpening(a, s.order, agents, dt);
         if (s.goal) this.repairBend(a, agents);
       }
       return;
