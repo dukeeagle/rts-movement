@@ -60,7 +60,30 @@ function layouts({ file, first, cohortSize, sha256 }) {
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
-function simulate(layout, budget, checks, first) {
+// A collision can cancel the step but leave a visible turn. Count the end
+// tick of each four-jump window. Overlapping windows are not separate stalls.
+export function facingBurst(state, tick, u, start, order, radius) {
+  const from = state.heading;
+  state.heading = u.heading;
+  if (!order || order !== state.order) {
+    state.order = order;
+    state.turns = [];
+    return;
+  }
+  // At least 60 degrees, then back within 45 degrees of the preceding
+  // facing. A smooth curve or one deliberate turn should not qualify.
+  if (Math.cos(u.heading - from) > 0.5) return;
+  const turns = state.turns;
+  if (turns.length && Math.cos(u.heading - turns.at(-1).from) < Math.SQRT1_2)
+    turns.length = 0;
+  turns.push({ tick, from, x: start.x, y: start.y });
+  if (turns.length < 4) return;
+  if (turns.length > 4) turns.shift();
+  const first = turns[0];
+  if (tick - first.tick < 30 && distance(first, u) < radius) return first.tick;
+}
+
+function simulate(layout, budget, checks, first, facing) {
   const {
     n,
     otherN = n,
@@ -211,6 +234,37 @@ function simulate(layout, budget, checks, first) {
         if (distance(u, rec.orders.shift()) > stride + 1e-5)
           result.invalid ??= { tick, id: u.id, reason: "missed waypoint" };
       }
+      if (facing) {
+        const f = (rec.facing ??= {});
+        const since = facingBurst(
+          f,
+          tick,
+          u,
+          start,
+          rec.orders[0],
+          field.radius,
+        );
+        if (since !== undefined) {
+          if (!f.hit) {
+            f.hit = {
+              case: layout.case,
+              id: u.id,
+              leg: leg(rec),
+              region: region(u),
+              since,
+              first: tick,
+              last: tick,
+              windows: 0,
+              underThreshold: 0,
+            };
+            facing.actors.push(f.hit);
+          }
+          f.hit.last = tick;
+          f.hit.windows++;
+          if (travel <= stride / 5) f.hit.underThreshold++;
+          facing.windows++;
+        }
+      }
       // Same four-reversal window as the split-file traffic checks.
       if (
         travel > stride / 5 &&
@@ -294,7 +348,7 @@ export const gateSweep = (options) => sweep(standard, options);
 export const gateStress = (options) => sweep(stress, options);
 export const gateTurns = (options) => sweep(turns, options);
 
-function sweep(cohort, { case: only, ticks } = {}) {
+function sweep(cohort, { case: only, ticks, facing = false } = {}) {
   const { first, cohortSize, sha256 } = cohort;
   const last = first + cohortSize - 1;
   if (
@@ -323,6 +377,14 @@ function sweep(cohort, { case: only, ticks } = {}) {
       : { bySize: {} }),
     issues: [],
   };
+  if (facing)
+    report.facing = {
+      cases: 0,
+      noReversals: 0,
+      otherwiseClean: 0,
+      windows: 0,
+      actors: [],
+    };
   const arrivals = [];
   for (const layout of layouts(cohort)) {
     if (only && only !== layout.case) continue;
@@ -332,6 +394,7 @@ function sweep(cohort, { case: only, ticks } = {}) {
       // The first six layouts in each block cover all families.
       report.checkpoints,
       first,
+      report.facing,
     );
     const { remaining, ...entry } = outcome;
     const clean =
@@ -348,6 +411,11 @@ function sweep(cohort, { case: only, ticks } = {}) {
       if (entry.reversals) row.reversals++;
       if (entry.overlap) row.overlaps++;
       if (entry.invalid) row.invalid++;
+    }
+    if (report.facing?.actors.at(-1)?.case === entry.case) {
+      report.facing.cases++;
+      if (!entry.reversals) report.facing.noReversals++;
+      if (clean) report.facing.otherwiseClean++;
     }
     if (!entry.missing) arrivals.push(entry.tick);
     if (!clean) {
@@ -371,6 +439,7 @@ if (import.meta.main) {
       json: { type: "boolean" },
       stress: { type: "boolean" },
       turns: { type: "boolean" },
+      facing: { type: "boolean" },
       case: { type: "string" },
       ticks: { type: "string" },
     },
@@ -378,6 +447,7 @@ if (import.meta.main) {
   if (values.stress && values.turns) throw Error("Choose --stress or --turns");
   const run = values.turns ? gateTurns : values.stress ? gateStress : gateSweep;
   const report = run({
+    facing: values.facing,
     case: values.case === undefined ? undefined : Number(values.case),
     ticks: values.ticks === undefined ? undefined : Number(values.ticks),
   });
@@ -387,6 +457,7 @@ if (import.meta.main) {
       `${report.clean}/${report.tested} clean · ${report.stalled} unfinished · ` +
         `${report.reversals} reversing · ${report.overlaps} overlapping · ${report.invalid} invalid`,
     );
+    if (report.facing) console.log(JSON.stringify(report.facing, null, 2));
     if (report.replay) console.log(JSON.stringify(report.replay, null, 2));
     else
       for (const r of report.issues)

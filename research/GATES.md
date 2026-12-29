@@ -49,3 +49,9 @@ bun research/gate-sweep.mjs --turns --case=40003
 Cases 40001–40072 use a separate frozen set of approaches. Each side receives the crossing order and then two or three more destinations before the first tick. The two groups have 36 cases each. We vary the opening, initial ranks, speeds, stagger and handling order. Each run uses the same per-unit stride, overlap, gate progress and route checks as the varied crossings.
 
 Checkpoints cover cases 40001–40006 and 40061–40066. A run can resume exactly and still stall. The full parity run rejects invalid movement, overlaps and restore mismatches. The standalone command also returns a failure for reversals and unfinished routes. Keep the three suites separate because their difficulty and sampling differ.
+
+## Repeated turns
+
+`bun research/gate-sweep.mjs --turns --facing --case=40064` reports abrupt turns on one leg of an order. It catches units that alternate headings even when separation cancels most of the requested movement. The check resets on a new leg. Four turns of at least 60 degrees in 30 ticks trigger a flag if each turn returns within 45 degrees of the previous starting angle and the unit ends within one body radius of its starting position.
+
+The report counts qualifying end ticks. Consecutive windows can overlap. `underThreshold` counts those where the last step was at most one fifth of a stride. `otherwiseClean` counts layouts where only the facing check flagged a problem. The dashboard subtracts those once from the movement total. Run with `--stress --facing` to inspect the other 180 layouts.

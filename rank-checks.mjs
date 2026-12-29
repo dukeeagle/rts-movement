@@ -132,6 +132,27 @@ function checkContactRecovery(Field) {
     }
   }
 
+  // Four bodies from a queued turn. The second walker used to erase
+  // its detour and flip by 69 degrees every tick beside the parked pair.
+  {
+    const open = new Field(16, 16, []);
+    const rank = [[7.31, 7.85], [8.2, 7.91], [8, 8.54], [7.74, 8.11]]
+      .map(([x, y], i) => unit(i + 1, x, y, 3.36));
+    const destination = { x: 8, y: 6.6 };
+    rank[1].path.push({ x: 8, y: 7.85, destination });
+    rank[3].path.push({ x: 8.69, y: 8.54, destination });
+    let flips = 0;
+    for (let tick = 0; tick < 90; tick++) {
+      const heading = rank[3].heading;
+      run(open, rank, 1);
+      if (tick && Math.cos(heading - rank[3].heading) < 0.5) flips++;
+    }
+    assert(flips < 4, "The approach kept snapping back to a blocked turn");
+    assert(rank.every(a => !a.path.length));
+    assert(gap(rank[1], { x: 8, y: 7.85 }) < open.radius / 2);
+    assert(gap(rank[3], { x: 8.69, y: 8.54 }) < open.radius / 2);
+  }
+
   // Passing an occupied bend cannot discard an occupied endpoint.
   const wall = [{ x: 0, y: 0, w: 1.25, h: 1 }];
   const field = new Field(9, 9, wall);

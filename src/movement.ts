@@ -754,7 +754,12 @@ export class Field {
   }
   // Opposing routes can share intermediate samples in a narrow passage.
   // Skip occupied samples only when the next one is directly reachable.
-  private pass(u: Agent, start: Point, other: Agent) {
+  private pass(
+    u: Agent,
+    start: Motion,
+    other: Agent,
+    agents: readonly Agent[],
+  ) {
     const towards = other.path[0];
     const goal = u.path.find(endpoint);
     const incoming = other.path.find(endpoint);
@@ -764,6 +769,31 @@ export class Field {
         (goal.y - start.y) * (incoming.y - other.y) <
       0;
     if (opposite && this.visible(u, goal, -grazing)) {
+      const diameter = 2 * this.radius;
+      // A nearby teammate can push a forming file towards a visible
+      // slot behind a parked body. Cutting across that body would put
+      // the same detour back on the next tick and reverse the turn.
+      if (
+        goal === u.path.at(-1) &&
+        distance(start, incoming) < diameter &&
+        distance(goal, incoming) < 2 * diameter &&
+        goal.destination.x === incoming.destination.x &&
+        goal.destination.y === incoming.destination.y &&
+        distance(start, u.path[0]) < this.radius
+      ) {
+        const scale = Math.min(1, start.budget / (distance(start, goal) || 1));
+        const step = {
+          x: start.x + (goal.x - start.x) * scale,
+          y: start.y + (goal.y - start.y) * scale,
+        };
+        // Preserve the bend only if the proposed shortcut would
+        // advance through its approach into a parked body.
+        if (
+          distance(step, u.path[0]) < distance(start, u.path[0]) &&
+          agents.some((a) => !a.path.length && distance(a, step) < diameter)
+        )
+          return;
+      }
       // Release only the approach to this order. No later waypoint is
       // eligible, even if it also happens to be visible from this side.
       u.path.splice(0, u.path.indexOf(goal));
@@ -874,8 +904,8 @@ export class Field {
   }
 
   // A final rank can permanently close a ring around an empty slot.
-  // Yield on approach only if a neighbor outside the ring has a detour
-  // through this seat and the parked bodies alone still leave a gap.
+  // Wait before closing the last gap, even if the incoming unit
+  // has a straight final leg with no intermediate sample at this seat.
   private leaveOpening(u: Agent, seat: Waypoint, agents: Agent[], dt: number) {
     const center = seat.destination,
       d = 2 * this.radius;
@@ -890,7 +920,7 @@ export class Field {
     )
       return;
     for (const a of agents) {
-      if (a === u || !a.speed || a.path.length < 2 || a.path[0].waitTicks)
+      if (a === u || !a.speed || !a.path.length || a.path[0].waitTicks)
         continue;
       const order = a.path.at(-1)!;
       if (
@@ -904,7 +934,13 @@ export class Field {
         distance(a, order) <= 2 * d ||
         distance(a, order) > 6 * d ||
         a.path.find(endpoint) !== order ||
-        !a.path.some((p) => distance(p, seat) < d)
+        // A detour must use this seat. For a straight approach we
+        // can yield early on the last leg. Otherwise require the
+        // waiting body to lie between the incoming unit and its slot.
+        (a.path.length > 1
+          ? !a.path.some((p) => distance(p, seat) < d)
+          : (u.path.length > 1 || distance(u, seat) < d) &&
+            (a.x - u.x) * (order.x - u.x) + (a.y - u.y) * (order.y - u.y) >= 0)
       )
         continue;
       const parked = agents.filter(
@@ -917,7 +953,12 @@ export class Field {
         // Two neighbors can seal the last two openings together. Yield
         // before contact if a second file is on its final approach and
         // expected to close the other gap before the detour is complete.
-        if (distance(a, u) > d + a.speed * dt) continue;
+        if (
+          a.path.length === 1 ||
+          distance(a, u) > d + a.speed * dt ||
+          distance(u, seat) < d
+        )
+          continue;
         const closing = agents.some((p) => {
           if (p === u || p === a || !p.speed || p.path[0]?.waitTicks)
             return false;
@@ -938,10 +979,28 @@ export class Field {
       }
       // Allow a body of clearance on either side of the turn.
       u.path[0].waitTicks = Math.ceil((length + 2 * d) / (a.speed * dt));
-      if (joint) {
-        // Waiting on the detour itself can block the gap. When possible
-        // yield a body outward, then wait at the start of the return leg.
-        const scale = d / (distance(u, order) || 1);
+      // If two other moving neighbors already press against this
+      // unit, stepping aside can send both into the same opening.
+      // Keep the wait in place until those contacts clear.
+      if (!joint) {
+        const reach = d + Math.min(u.speed * dt, d / 100);
+        let touching = 0;
+        for (const b of agents)
+          if (
+            b !== u &&
+            b !== a &&
+            b.path.length &&
+            distance(b, u) < reach &&
+            ++touching === 2
+          )
+            return;
+      }
+      // Waiting in the gap can plug it. Try the usual outward step.
+      // When space is tight, only accept a shorter one if it actually
+      // opens the ring. Walk both legs under normal contact and pace.
+      const span = distance(u, order) || 1;
+      for (const step of [d, this.radius, this.radius / 2]) {
+        const scale = step / span;
         const via = {
           x: u.x + (u.x - order.x) * scale,
           y: u.y + (u.y - order.y) * scale,
@@ -950,9 +1009,13 @@ export class Field {
           this.valid(via) &&
           this.visible(u, via) &&
           this.visible(via, u.path[0]) &&
-          agents.every((b) => b === u || distance(via, b) >= d)
-        )
+          agents.every((b) => b === u || distance(via, b) >= d) &&
+          (step === d || !this.enclosedSlot(order, [...parked, via]))
+        ) {
           u.path.unshift(via);
+          break;
+        }
+        if (joint) break;
       }
       return;
     }
@@ -998,7 +1061,9 @@ export class Field {
         seat.march ||
         seat.waitTicks ||
         !b.speed ||
-        distance(order, seat) >= 2 * d
+        // A detour can swing past a distant slot. For an existing bend,
+        // test the actual contact and mutual obstruction below.
+        (newDetour && distance(order, seat) >= 2 * d)
       )
         continue;
       const left = distance(b, seat);
@@ -1349,7 +1414,12 @@ export class Field {
     }
   }
 
-  private recoverContact(a: Agent, agents: Agent[], step: number) {
+  private recoverContact(
+    a: Agent,
+    agents: Agent[],
+    step: number,
+    before: readonly Motion[],
+  ) {
     const head = a.path[0],
       d = 2 * this.radius;
     if (!step || (a.path.length === 1 && distance(a, head) <= d)) return;
@@ -1357,9 +1427,22 @@ export class Field {
     // Near the end of a move, a teammate may spend the whole approach
     // balancing against us. Route around that body only after two body
     // lengths of denied motion. Never redirect a reserved or paced leg.
-    const center = head.destination;
-    if (center) {
-      if (a.path.length !== 1 || head.pace || head.march || head.contactPace)
+    const order = a.path.length === 1 ? head : a.path.find(endpoint);
+    const center = order?.destination;
+    if (order && center) {
+      // Include bends near the final slot, never a queued waypoint.
+      if (
+        this.travel ||
+        order !== a.path.at(-1) ||
+        order.pace ||
+        order.march ||
+        order.contactPace ||
+        head.pace ||
+        head.march ||
+        head.contactPace ||
+        (head !== order &&
+          (distance(a, order) <= d || distance(a, order) >= 3 * d))
+      )
         return;
       const ticks = (head.blockedTicks ?? 0) + 1;
       if (ticks * step < 2 * d) {
@@ -1367,8 +1450,38 @@ export class Field {
         return;
       }
       delete head.blockedTicks;
-      for (const b of agents) {
-        if (a === b || distance(a, b) > d + 1e-6) continue;
+      // The front of a passing formation presses sideways while the
+      // other column clears. Don't detour around our own back rank
+      // here. The normal counterflow correction separates the files.
+      if (
+        head === order &&
+        distance(a, order) >= 3 * d &&
+        before.some(
+          (b) =>
+            b.length === 1 &&
+            b.order?.destination &&
+            (b.order.destination.x !== center.x ||
+              b.order.destination.y !== center.y) &&
+            distance(a, b) < 2 * d + step &&
+            (b.order.x - b.x) * (order.x - a.x) +
+              (b.order.y - b.y) * (order.y - a.y) <
+              0,
+        )
+      )
+        return;
+      for (let i = 0; i < agents.length; i++) {
+        const b = agents[i];
+        const gap = distance(a, b) - d;
+        if (a === b || gap >= Math.min(step, d / 100)) continue;
+        // A queue can restart on the retry tick. With a gap between two
+        // direct approaches, let a neighbor moving freely clear the way.
+        if (
+          gap > 1e-6 &&
+          head.destination &&
+          b.path[0]?.destination &&
+          distance(before[i], b) > before[i].budget / 2
+        )
+          continue;
         const other = b.path.find(endpoint);
         if (
           other?.destination?.x === center.x &&
@@ -1383,7 +1496,7 @@ export class Field {
       }
       return;
     }
-    if (a.path.length > 1 && !a.path.find(endpoint)?.routed) return;
+    if (a.path.length > 1 && !order?.routed) return;
     // A stalled rider can rest just outside exact contact between two
     // parked bodies. At opposing bends only the higher ID steps aside.
     const blockers = agents.filter((b) => {
@@ -1592,9 +1705,10 @@ export class Field {
           start.goal === a.path[0] &&
           distance(start, p) <= start.budget / 2 &&
           distance(p, start.goal.repairedBend) <= start.budget &&
-          (p.x - start.x) * (start.goal.repairedBend.x - start.x) +
-            (p.y - start.y) * (start.goal.repairedBend.y - start.y) >
-            0;
+          ((start.goal.pursuit && !start.goal.routed) ||
+            (p.x - start.x) * (start.goal.repairedBend.x - start.x) +
+              (p.y - start.y) * (start.goal.repairedBend.y - start.y) >
+              0);
         if (
           this.valid(p) &&
           this.visible(start, p) &&
@@ -1754,7 +1868,7 @@ export class Field {
       !agents.some((b) => b !== a && distance(b, head) < 2.5 * this.radius)
     )
       a.path[0] = { ...head, routed: true };
-    if (leg.length === 1 && a.path.find(endpoint)?.pursuit) {
+    if (leg.length === 1 && (head.pursuit || a.path.find(endpoint)?.pursuit)) {
       const { x, y } = leg[0];
       a.path[0] = { ...a.path[0], repairedBend: { x, y } };
     }
@@ -2078,7 +2192,7 @@ export class Field {
                   continue;
                 }
                 if (both && !start.goal.destination && other.path[0]) {
-                  this.pass(u, start, other);
+                  this.pass(u, start, other, agents);
                   start.length = u.path.length;
                 }
               }
@@ -2097,7 +2211,8 @@ export class Field {
               // Opposing files need complementary sidesteps. The normal
               // between two overlapping disks can change sign every tick.
               const order = start.order;
-              const incoming = before[k === i ? j : i].order;
+              const peer = before[k === i ? j : i];
+              const incoming = peer.order;
               if (both && order?.destination && incoming?.destination) {
                 const vx = order.x - start.x,
                   vy = order.y - start.y;
@@ -2106,9 +2221,30 @@ export class Field {
                   0
                 ) {
                   const len = length2D(vx, vy);
-                  dx += (vy / len) * budget;
-                  dy -= (vx / len) * budget;
-                  slide = 0;
+                  // A stalled teammate can cover our own slot. The
+                  // counterflow kick then flips on and off as the two
+                  // approaches cross a right angle. Rely on separation
+                  // when the slot is deep inside our footprint, or when
+                  // repeated pressure squeezes both bodies over it.
+                  const covered =
+                    !free &&
+                    incoming.blockedTicks &&
+                    start.goal === order &&
+                    order.destination.x === incoming.destination.x &&
+                    order.destination.y === incoming.destination.y &&
+                    len < this.radius &&
+                    // Leave the normal sidestep if we crowd their slot,
+                    // or a third body could fit between both slots.
+                    distance(start, incoming) > diameter + this.radius &&
+                    distance(order, incoming) < 2 * diameter &&
+                    (len + budget + peer.budget < this.radius ||
+                      (incoming.blockedTicks > 1 &&
+                        len + distance(order, other) < diameter));
+                  if (!covered) {
+                    dx += (vy / len) * budget;
+                    dy -= (vx / len) * budget;
+                    slide = 0;
+                  }
                 }
               }
               dx -= ny * slide;
@@ -2243,10 +2379,16 @@ export class Field {
               (s.goal.laneHalfWidth ||
                 distance(a, s.order ?? a.path.at(-1)!) < 2 * diameter))
           )
-            this.recoverContact(a, agents, s.budget);
+            this.recoverContact(a, agents, s.budget, before);
           else if (s.goal.blockedTicks) delete s.goal.blockedTicks;
         } else if (!rule && s.goal?.destination && s.goal === a.path[0]) {
-          if (distance(s, a) < 1e-6) this.recoverContact(a, agents, s.budget);
+          // A sideways shuffle against a neighbor can keep resetting the
+          // timer even though the remaining distance never decreases.
+          if (
+            distance(s, a) < s.budget / 2 &&
+            distance(s, s.goal) - distance(a, s.goal) < s.budget * 0.1
+          )
+            this.recoverContact(a, agents, s.budget, before);
           else if (s.goal.blockedTicks) delete s.goal.blockedTicks;
         }
         // The file behind can push us past several samples of a curve.
@@ -2281,8 +2423,7 @@ export class Field {
           s.goal &&
           s.order?.destination &&
           a.path.at(-1) === s.order &&
-          distance(a, s.order) <= 2 * diameter &&
-          distance(a, s.order) >= diameter
+          distance(a, s.order) <= 2 * diameter
         )
           this.leaveOpening(a, s.order, agents, dt);
         if (s.goal) this.repairBend(a, agents);

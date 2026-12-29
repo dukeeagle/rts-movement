@@ -63,8 +63,8 @@ console.log(
   `${gates.clean}/${gates.tested} gate layouts clean, ${gates.stalled} unfinished, ` +
     `${gates.reversals} reversing, ${gates.overlaps} overlapping, ${gates.invalid} invalid`,
 );
-const stress = gateStress();
-const turns = gateTurns();
+const stress = gateStress({ facing: true });
+const turns = gateTurns({ facing: true });
 for (const [name, batch] of [
   ["varied gates", stress],
   ["queued crossings", turns],
@@ -72,6 +72,7 @@ for (const [name, batch] of [
   console.log(
     `${batch.clean}/${batch.tested} ${name} clean, ${batch.stalled} unfinished, ` +
       `${batch.reversals} reversing, ${batch.overlaps} overlapping, ${batch.invalid} invalid, ` +
+      `${batch.facing.cases} with repeated turns (${batch.facing.otherwiseClean} additional), ` +
       `${batch.checkpoints.matched}/${batch.checkpoints.tested} saves resumed exactly`,
   );
 }
