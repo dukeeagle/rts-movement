@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { gateSweep, gateStress, gateTurns } from "./research/gate-sweep.mjs";
+import { gateSweep, gateStress, gateTurns, gateColumns } from "./research/gate-sweep.mjs";
 import { spawn } from "./demo/rooms.js";
 
 const roster = spawn(60);
@@ -426,8 +426,9 @@ const trials = [
           [303, 31, 185],
           [1255, 3, 149],
           [40033, 3, 146],
+          [50001, 1, 120],
         ]) {
-          const sweep = id < 30000 ? gateSweep : id < 40000 ? gateStress : gateTurns;
+          const sweep = id < 30000 ? gateSweep : id < 40000 ? gateStress : id < 50000 ? gateTurns : gateColumns;
           const { replay, facing } = sweep({ case: id, facing: true });
           if ([40024, 30095, 30125, 303, 1255, 40033].includes(id))
             assert.equal(facing.windows, 0, "Repeated turns during a detour " + id);

@@ -1,7 +1,7 @@
 import { browserChecks } from "./browser-checks.mjs";
 import * as movement from "./src/index.ts";
 import { movementChecks } from "./checks.mjs";
-import { gateSweep, gateStress, gateTurns } from "./research/gate-sweep.mjs";
+import { gateSweep, gateStress, gateTurns, gateColumns } from "./research/gate-sweep.mjs";
 import { formationSweep } from "./research/formation-sweep.mjs";
 import { writeReport } from "./report.mjs";
 
@@ -65,9 +65,11 @@ console.log(
 );
 const stress = gateStress({ facing: true });
 const turns = gateTurns({ facing: true });
+const columns = gateColumns({ facing: true });
 for (const [name, batch] of [
   ["varied gates", stress],
   ["queued crossings", turns],
+  ["crowded crossings", columns],
 ]) {
   console.log(
     `${batch.clean - batch.facing.otherwiseClean}/${batch.tested} ${name} clean, ${batch.stalled} unfinished, ` +
@@ -84,11 +86,15 @@ writeReport(report, {
   gates,
   stress,
   turns,
+  columns,
 });
-// Every frozen crossing must finish. Keep counting reversals and facing
-// changes separately on the two sets that still have them.
+// All existing arrival contracts stay mandatory. Score the independent
+// column trials separately while tracking their unfinished orders.
 if (
   gates.clean !== gates.tested ||
+  columns.invalid ||
+  columns.overlaps ||
+  columns.checkpoints.matched !== columns.checkpoints.tested ||
   [stress, turns].some(
     (row) =>
       row.stalled ||

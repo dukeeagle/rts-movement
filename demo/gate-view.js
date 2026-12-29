@@ -1,3 +1,4 @@
+import columns from "../research/gate-columns.csv";
 import ordinary from "../research/gate-layouts.csv";
 import varied from "../research/gate-stress.csv";
 import queued from "../research/gate-turns.csv";
@@ -12,6 +13,7 @@ import { resetGaits, advanceGaits } from "./rooms.js";
 const $ = (id) => document.getElementById(id);
 const rate = 60;
 const cohorts = [
+  [50001, columns],
   [40001, queued],
   [30001, varied],
   [1, ordinary],

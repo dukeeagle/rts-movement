@@ -22,6 +22,13 @@ const turns = {
   first: 40001,
 };
 
+const columns = {
+  file: "gate-columns.csv",
+  cohortSize: 480,
+  sha256: "7a0ecf772d82aeb420573b17f22be506385395b6527b8218bfa9d3c6caaf8682",
+  first: 50001,
+};
+
 function layouts({ file, first, cohortSize, sha256 }) {
   const csv = readFileSync(new URL(file, import.meta.url), "utf8").replaceAll(
     "\r\n",
@@ -262,6 +269,7 @@ const counts = () => ({
 export const gateSweep = (options) => sweep(standard, options);
 export const gateStress = (options) => sweep(stress, options);
 export const gateTurns = (options) => sweep(turns, options);
+export const gateColumns = (options) => sweep(columns, options);
 
 function sweep(cohort, { case: only, ticks, facing = false } = {}) {
   const { first, cohortSize, sha256 } = cohort;
@@ -279,6 +287,7 @@ function sweep(cohort, { case: only, ticks, facing = false } = {}) {
     sha256,
     tickLimit: ticks ?? null,
     ...counts(),
+    ...(cohort === columns ? { actors: 0, mixed: 0 } : {}),
     ...(cohort !== standard
       ? {
           byKind: {},
@@ -303,6 +312,10 @@ function sweep(cohort, { case: only, ticks, facing = false } = {}) {
   const arrivals = [];
   for (const layout of layouts(cohort)) {
     if (only && only !== layout.case) continue;
+    if (cohort === columns) {
+      report.actors += layout.n + layout.otherN;
+      report.mixed += layout.mixed;
+    }
     const outcome = simulate(
       layout,
       ticks ?? layout.budget,
@@ -357,13 +370,16 @@ if (import.meta.main) {
       json: { type: "boolean" },
       stress: { type: "boolean" },
       turns: { type: "boolean" },
+      columns: { type: "boolean" },
       facing: { type: "boolean" },
       case: { type: "string" },
       ticks: { type: "string" },
     },
   });
-  if (values.stress && values.turns) throw Error("Choose --stress or --turns");
-  const run = values.turns ? gateTurns : values.stress ? gateStress : gateSweep;
+  const batches = { stress: gateStress, turns: gateTurns, columns: gateColumns };
+  const requested = Object.keys(batches).filter((key) => values[key]);
+  if (requested.length > 1) throw Error("Choose only one crossing set");
+  const run = batches[requested[0]] ?? gateSweep;
   const report = run({
     facing: values.facing,
     case: values.case === undefined ? undefined : Number(values.case),
@@ -380,7 +396,7 @@ if (import.meta.main) {
     else
       for (const r of report.issues)
         console.log(
-          `${values.turns ? "--turns " : values.stress ? "--stress " : ""}--case=${r.case} · seed ${r.seed} · ` +
+          `${requested.length ? "--" + requested[0] + " " : ""}--case=${r.case} · seed ${r.seed} · ` +
             (r.kind ? `${r.kind} ${r.n} vs ${r.otherN}` : `${r.n} per side`) +
             ` · ${r.missing} missing · ` +
             `${r.reversals} reversals · min separation ${r.minSeparation?.toFixed(5) ?? "n/a"}` +
