@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { reader, to } from "./paint-pixels.mjs";
+import { reader, layout, border } from "./paint-pixels.mjs";
 
 const round=x=>Math.round(x*1000)/1000;
 const intervals=times=>times.slice(1).map((t,i)=>t-times[i]);
@@ -14,7 +14,7 @@ export function dist(ns){
 
 export function score(trial,device,data,save){
   const {scenario,frames,observed,selected,before,after,cleanup,problems}=data;
-  const {n,goal}=scenario;
+  const {n,goal}=scenario, {to}=layout(scenario.alternate);
   const issues=[...problems];
   const {events,hud,raf,start,end}=observed;
   const press=events.find(e=>e.type==="pointerdown" && e.button===2);
@@ -27,6 +27,9 @@ export function score(trial,device,data,save){
     issues.push("Pointer identity or event sequence changed");
   for (const [e,[x,y]] of [[preview,to],[confirm,to],[press,goal],[order,goal]])
     if(e.x!==x || e.y!==y)issues.push("Unexpected event coordinates");
+  if (scenario.alternate && (observed.camera.length!==border(layout(true)).length ||
+      observed.camera.some(v=>!Number.isInteger(v)||v<0||v>90)))
+    issues.push("Camera border mismatch");
   if (observed.hidden)issues.push("Hidden document");
   if (selected.label!=="selected" || selected.displayed!==n || selected.ids.length!==n ||
       selected.ids.some((id,i)=>id!==i+1))issues.push("Wrong confirmed roster");
@@ -69,7 +72,8 @@ export function score(trial,device,data,save){
     taskThroughStop:(cleanup.TaskDuration-before.TaskDuration)*1000,
     raf:dist(periods),longRafGaps:periods.filter(t=>t>1.5*cadence).length,
   };
-  const result={...trial,scenario,observed,selected,skew,clock,work,issues};
+  const counters={before,after,cleanup};
+  const result={...trial,scenario,observed,selected,skew,clock,work,counters,issues};
   if(!trial.capture)return result;
 
   const pixels=reader(scenario,device.map);

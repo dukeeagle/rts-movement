@@ -1,4 +1,4 @@
-// Offline, aggregate-only audit of two completed paint-v2 receipt directories.
+// Offline, aggregate-only audit of two completed paint-v3 receipt directories.
 // bun research/paint-report.mjs FIRST SECOND > summary.json
 // bun research/paint-report.mjs --smoke DIR [--file PATH]   # single-run audit only
 // --diagnostic permits a measured end-marker miss to be summarized, still exiting 1.
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { dist, summary } from "./paint-score.mjs";
-import { fixtures, from, to, size, reader } from "./paint-pixels.mjs";
+import { fixtures, layout, size, reader, border } from "./paint-pixels.mjs";
 
 class Invalid extends Error {}
 const check = (ok, what) => { if (!ok) throw new Invalid(what); };
@@ -36,11 +36,15 @@ function schedule({blocks,rounds,rooms}) {
   return plan;
 }
 
-function auditRow(r, device, nav, directory) {
+function auditRow(r, device, nav, directory, view, scenarios) {
   const {observed:o,selected:s,work:w,clock:c,n,scenario,paused}=r;
   const {start,end,events,hud,raf}=o;
   const {goal}=scenario;
-  same(scenario,fixtures.find(f=>f.n===n),"Fixture");
+  const {from,to}=view;
+  same(scenario,scenarios.find(f=>f.n===n),"Fixture");
+  if(view.alternate)check(o.camera.length===border(view).length &&
+    o.camera.every(v=>Number.isInteger(v)&&v>=0&&v<=90),"Camera border");
+  else same(o.camera,null,"Unexpected camera change");
   check(o.hidden===false && Number.isInteger(o.ink) && o.ink>=0 &&
     s.label==="selected" && s.displayed===n &&
     s.ids.length===n && s.ids.every((id,i)=>id===i+1),"Roster or marker");
@@ -72,7 +76,18 @@ function auditRow(r, device, nav, directory) {
   same(w.raf,dist(periods),"Callback cadence");
   check(periods.length && periods.every(d=>d>0) &&
     periods.filter(t=>t>1.5*w.raf.median).length===w.longRafGaps,"Callback gaps");
-  const expected={hold:order.time-press.time,releaseToLabel:label.time-release.time,
+  const {before,after,cleanup}=r.counters;
+  for(const [key,sample] of Object.entries(r.counters)){
+    check(sample.NavigationStart===nav && sample.Timestamp>nav &&
+      (sample.Timestamp-nav)*1000===c[key] && finite(sample.ScriptDuration,sample.TaskDuration) &&
+      sample.TaskDuration>=0 && sample.ScriptDuration>=0,"CDP metrics");
+  }
+  const expected={
+    script:(after.ScriptDuration-before.ScriptDuration)*1000,
+    task:(after.TaskDuration-before.TaskDuration)*1000,
+    taskThroughStop:(cleanup.TaskDuration-before.TaskDuration)*1000,
+    heapBytesAfter:cleanup.JSHeapUsedSize,
+    hold:order.time-press.time,releaseToLabel:label.time-release.time,
     orderToCallback:order.callback-order.time,releaseQueue:release.enter-release.time,
     orderQueue:order.enter-order.time,releaseHandler:release.exit-release.enter,
     orderHandler:order.exit-order.enter,window:end.now-start.now};
@@ -207,6 +222,11 @@ function byRoom(rows,n) {
   const failedFilms=failed.filter(r=>r.capture);
   return {units:n,pairs:film.length,excludedPairs:on.length-film.length,
     worstIncludingFlags,
+    longIntervalsIncludingFlags:{
+      measured:measured.length,
+      releaseToEndAtLeast600ms:measured.filter(r=>r.observed.end.now-r.observed.events.at(-1).time>=600).length,
+      tailAtLeast300ms:measured.filter(r=>phases(r).tail>=300).length,
+    },
     ...(failed.length && {terminalMarkerMisses:{n:failed.length,captured:failedFilms.length,
       ...(failedFilms.length && {ack:spread(failedFilms.map(r=>r.visible.acknowledgement.ms)),
         motion:spread(failedFilms.map(r=>r.visible.motion.ms))}),
@@ -222,16 +242,18 @@ function byRoom(rows,n) {
 function verify(directory,smoke,diagnostic,hashes) {
   const read=name=>readFileSync(join(directory,name),"utf8");
   const r=JSON.parse(read("receipt.json"));
-  check(r.schema==="rts-movement/paint-v2" && r.changed===false && !r.aborted,"Incomplete or changed v2 run");
+  check(r.schema==="rts-movement/paint-v3" && r.changed===false && !r.aborted,"Incomplete or changed v3 run");
   same(r.htmlSHA256,hashes.htmlSHA256,"HTML hash");
   same(r.sourceHashes,hashes.sourceHashes,"Probe hashes");
   const {config,device:d}=r;
-  const {blocks,rounds,rooms}=config;
+  const {blocks,rounds,rooms,view}=config;
+  check(typeof view.alternate==="boolean","Layout");
+  const scenarios=fixtures(view);
   check([blocks,rounds].every(n=>Number.isSafeInteger(n)&&n>0) &&
-    rooms.length && rooms.every(n=>fixtures.some(f=>n===f.n)) && rooms.length===new Set(rooms).size &&
+    rooms.length && rooms.every(n=>scenarios.some(f=>n===f.n)) && rooms.length===new Set(rooms).size &&
     rooms.length*(2+2*blocks*rounds)===r.plan.length,"Plan size");
-  same(config,{blocks,rounds,rooms,from,to},"Input geometry");
-  if(!smoke)same([blocks,rounds,rooms],[10,10,fixtures.map(f=>f.n)],"Full two-device protocol");
+  same(config,{blocks,rounds,rooms,view:layout(view.alternate)},"Input geometry");
+  if(!smoke)same([blocks,rounds,rooms],[10,10,scenarios.map(f=>f.n)],"Full two-device protocol");
   check(/^Apple M\d+( (Pro|Max|Ultra))?$/.test(r.cpu) && d.channel==="chrome" &&
     d.width===size.width && d.height===size.height && d.reduced && d.stage.y===66 &&
     d.dpr===1 && /ANGLE Metal Renderer/.test(d.webgl) && Number.isInteger(r.priority) &&
@@ -250,7 +272,7 @@ function verify(directory,smoke,diagnostic,hashes) {
       same(row.issues,missing?["No destination marker at the end of the sample"]:[],"Issue list");
       check(!missing || diagnostic&&row.kind==="measured","Flagged sample");
       check(!row.aborted && row.clock.before>=last,"Trial order");
-      auditRow(row,d,rows[0].clock.nav,directory);
+      auditRow(row,d,rows[0].clock.nav,directory,view,scenarios);
       last=row.clock.cleanup;
     } catch(error) { throw new Invalid(step.id+" "+(error instanceof Invalid?error.message:"Malformed observation or missing evidence")); }
   }
@@ -260,7 +282,7 @@ function verify(directory,smoke,diagnostic,hashes) {
   const runSeconds=(Date.parse(r.finished)-Date.parse(r.started))/1000;
   check(runSeconds>0 && runSeconds*1000+100>=last-rows[0].clock.before,"Run duration");
   const captured=rows.filter(x=>x.capture),swaps=captured.flatMap(x=>x.raw);
-  const protocol=[r.priority,r.playwright,d.browser,d.stage,d.map];
+  const protocol=[view,r.priority,r.playwright,d.browser,d.stage,d.map];
   return {protocol,runtime:r.runtime,result:{model:r.cpu,runSeconds,trials:rows.length,flagged:failed.length,
     warmups:rooms.length,pausedControls:rooms.length,
     clocks:{frames:swaps.length,loadError:round(rows[0].clock.loadErrorMs),
@@ -276,16 +298,16 @@ export function paintReport(directories,{smoke=false,diagnostic=false,file=new U
   const devices=runs.map(run=>run.result);
   if(!smoke){
     check(devices[0].model!==devices[1].model,"Duplicate device model");
-    same(runs[0].protocol,runs[1].protocol,"Priority, Playwright, Chrome build or geometry differ");
+    same(runs[0].protocol,runs[1].protocol,"Layout, priority, Playwright, Chrome build or geometry differ");
   }
   const flagged=devices.some(d=>d.flagged);
-  return {schema:"rts-movement/paint-report-v2",smoke,flagged,...hashes,
+  return {schema:"rts-movement/paint-report-v3",smoke,flagged,view:runs[0].protocol[0],...hashes,
     ...(!smoke && {matchingRuntime:runs[0].runtime===runs[1].runtime}),
     units:"Milliseconds unless marked. Arrays give mean, median, nearest-rank p95 and maximum. Delta is capture on minus off for matched block and round. Exclude both arms of flagged pairs.",
     scope:"Automated pointer event to first threshold-positive sampled Chrome swap. No hardware input, display response, final arrival, physical refresh loss or build comparison.",
-    worst:"Each room maximum includes all measured trials, even flagged ones. Callback and sampled swap gaps are within trial only. Start to next excludes room boundaries.",
+    worst:"Long interval counts use 2x and 1x the deliberate 300ms post-order wait as diagnostic thresholds. Each room maximum includes all measured trials, even flagged ones. Callback and sampled swap gaps are within trial only. Start to next excludes room boundaries.",
     cost:"Elapsed spans pre-capture metrics to post-stop cleanup. Setup, gesture and tail partition elapsed. Start to next includes host scoring and reset within room. Renderer task includes cleanup. Script is a subset through sample end. Whole-process CPU and GPU costs are unknown.",
-    limits:"Power mode, background load and physical device separation require independent verification. Uncaptured trials measure observer effects on callbacks and work only. Task counters are recorded deltas. Only selected PNGs survive, so missing swaps and full reference-image changes cannot be audited.",
+    limits:"Power mode, background load and physical device separation require independent verification. Uncaptured trials measure observer effects on callbacks and work only. Only selected PNGs survive, so missing swaps and full reference-image changes cannot be audited.",
     devices};
 }
 

@@ -6,6 +6,8 @@ Run this probe from an rts-movement checkout with Bun, the locked Playwright dep
 nice -n 17 bun research/paint.mjs --channel chrome --label local --out output/paint-local
 ```
 
+Add `--alternate` on both machines for the second camera position, zoom, gesture and destination. The unit formations stay the same. The verifier requires matching layouts and reports long observation windows, including trials where the final sample came after the marker expired.
+
 Choose a new output directory for each run. The default smoke run takes two samples per room with capture enabled and two without. Each room also gets a warmup and a paused control. To rerun only the 200-unit room, add `--rooms 200`. Use `--file PATH` for another copy of the same standalone page.
 
 ## Read the evidence

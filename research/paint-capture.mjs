@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { spawn } from "../demo/rooms.js";
-import { size, fixtures, from, to } from "./paint-pixels.mjs";
+import { size, fixtures, center, border } from "./paint-pixels.mjs";
 
 const wait = ms => new Promise(resolve=>setTimeout(resolve,ms));
 const ready = async (page, n) => {
@@ -71,6 +71,19 @@ function watch() {
         reduced:matchMedia("(prefers-reduced-motion: reduce)").matches,
       }
     },
+    camera(points){
+      const data=map.getContext("2d").getImageData(0,0,map.width,map.height).data;
+      return points.map(([x,y])=>{
+        // A 1.5px navy line over a 4.4px white halo. The central pixel
+        // can be antialiased. One of the adjacent pixels must be dark.
+        let darkest=255;
+        for(let i=x-1;i<=x+1;i++)for(let j=y-1;j<=y+1;j++){
+          const k=4*(j*map.width+i);
+          darkest=Math.min(darkest,Math.max(data[k],data[k+1],data[k+2]));
+        }
+        return darkest;
+      });
+    },
     begin(){active={start:stamp(),events:[],hud:[],raf:[]}},
     selected(roster){
       // Read once after the highlight interval, never in a render loop.
@@ -102,7 +115,8 @@ async function metrics(session) {
     .map(m=>[m.name,m.value]));
 }
 
-export async function withYard({channel,file}, run) {
+export async function withYard({channel,file,view}, run) {
+  const {from,to}=view, scenarios=fixtures(view);
   const browser=await chromium.launch({channel,headless:true,args:["--force-device-scale-factor=1","--disable-background-networking","--host-resolver-rules=MAP * ~NOTFOUND"]});
   try {
     const page=await browser.newPage({viewport:null,offline:true,reducedMotion:"reduce"});
@@ -134,16 +148,26 @@ export async function withYard({channel,file}, run) {
       if(receiving) receiving.push({data,metadata,received:Date.now()});
     });
     async function trial({n,paused,capture}) {
-      const scenario=fixtures.find(a=>a.n===n), roster=spawn(n);
+      const scenario=scenarios.find(a=>a.n===n), roster=spawn(n);
       if(room!==n){
-        await page.locator("nav button").nth(fixtures.indexOf(scenario)).click();
+        await page.locator("nav button").nth(scenarios.indexOf(scenario)).click();
         room=n;
       } else await page.keyboard.press("Shift+r");
       await ready(page,n);
+      if(view.alternate) {
+        await page.mouse.move(...center);
+        await page.mouse.wheel(0,view.wheel);
+        await ready(page,n);
+        await page.mouse.down({button:"middle"});
+        await page.mouse.move(center[0]+view.pan[0],center[1]+view.pan[1]);
+        await page.mouse.up({button:"middle"});
+        await ready(page,n);
+      }
       if(paused) {
         await page.keyboard.press("F3");
         await page.waitForFunction(()=>document.getElementById("activity").textContent.includes("Paused"));
       }
+      const camera=view.alternate?await observer.evaluate((o,p)=>o.camera(p),border(view)):null;
       const frames=[];
       const before=await metrics(session);
       if(capture) {
@@ -168,6 +192,7 @@ export async function withYard({channel,file}, run) {
         await page.mouse.up({button:"right"});
         await wait(300);
         const observed=await observer.evaluate((o,g)=>o.end(g),scenario.goal);
+        observed.camera=camera;
         const after=await metrics(session);
         sample={scenario,frames,selected,observed,before,after,problems:problems.splice(0)};
       } finally {

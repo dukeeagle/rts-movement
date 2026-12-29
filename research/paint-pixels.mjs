@@ -1,15 +1,50 @@
 // Decode the actual composited frames after the input window. The pinned
 // Playwright distribution already includes a lossless PNG reader.
 import { PNG } from "playwright-core/lib/utilsBundle";
-import { spawn } from "../demo/rooms.js";
+import { rooms, spawn } from "../demo/rooms.js";
 
 export const size = { width: 1280, height: 740 };
-export const fixtures = [
-  { n: 60, goal: [935, 446] },
-  { n: 120, goal: [972, 452] },
-  { n: 200, goal: [997, 341] },
-];
-export const from = [86, 204], to = [611, 510];
+// The held-out view uses the same game and ground coordinates. Apply a
+// wheel step at the stage center, then a middle-button drag in CSS pixels.
+export const center = [640,403];
+export function layout(alternate) {
+  return alternate
+    ? {alternate,from:[737,604],to:[148,218],wheel:-110,pan:[128,83]}
+    : {alternate,from:[86,204],to:[611,510],wheel:0,pan:[0,0]};
+}
+const c=Math.cos(.285), s=Math.sin(.285);
+const zoom=view=>(674/1190)*Math.exp(-.001*view.wheel);
+const pixels=view=>48*Math.SQRT2*zoom(view);
+function screen({x,y},view) {
+  const {pan}=view,scale=pixels(view);
+  return [center[0]+pan[0]+scale*(c*x-s*y), center[1]+pan[1]+scale*(s*x+c*y)/2];
+}
+// Project the right and bottom camera borders onto the minimap backing
+// image. A delayed, missing or misdirected pan must fail even without film.
+export function border(view) {
+  return [.6,.7,.8,.9].flatMap(f=>[[1280,66+674*f],[1280*f,740]]).map(([x,y])=>{
+    const u=(x-center[0]-view.pan[0])/pixels(view);
+    const v=2*(y-center[1]-view.pan[1])/pixels(view);
+    return [Math.floor(170+10*(c*u+s*v)),Math.floor(140+10*(c*v-s*u))];
+  });
+}
+function bounds({from,to}) {
+  return [Math.min(from[0],to[0]),Math.min(from[1],to[1]),Math.max(from[0],to[0]),Math.max(from[1],to[1])];
+}
+export function fixtures(view) {
+  const [left,top,right,bottom]=bounds(view);
+  return rooms.map(({n,goals:[a]})=>{
+    const target=view.alternate?{x:a.x-1,y:a.y+1}:a;
+    const goal=screen(target,view).map(Math.round);
+    for(const unit of spawn(n)){
+      const [x,y]=screen(unit,view);
+      const height=unit.type==="swordsman"?38:48;
+      if(x-13*zoom(view)<left||x+13*zoom(view)>right||y-height*zoom(view)<top||y>bottom)
+        throw Error("Selection misses projected unit "+unit.id);
+    }
+    return {n,goal,alternate:view.alternate};
+  });
+}
 const close = (d, i, r, g, b) =>
   Math.abs(d[i] - r) < 12 && Math.abs(d[i+1] - g) < 12 && Math.abs(d[i+2] - b) < 12;
 const changed = (a, b, i, t) => Math.abs(a[i] - b[i]) > t ||
@@ -18,13 +53,16 @@ const changed = (a, b, i, t) => Math.abs(a[i] - b[i]) > t ||
 // Match the individual minimap centers and the stage colors from browser-checks.
 // A count or changed HUD label alone cannot pass. Every coordinate here is a
 // pixel of the composite, never a readback from a game canvas.
-export function reader({ n, goal }, map) {
+export function reader({ n, goal, alternate }, map) {
   const centers = spawn(n).map(a => ({
     id: a.id,
     x: Math.floor(map.x + (17 + a.x) * map.w / 34),
     y: Math.floor(map.y + (14 + a.y) * map.h / 28),
   }));
+  if(new Set(centers.map(p=>p.y*size.width+p.x)).size!==n)
+    throw Error("Expected a distinct composite minimap center for each unit");
   const [gx, gy] = goal;
+  const [left,top,right,bottom]=bounds(layout(alternate));
   let selected;
   return function score(bytes, beforeOrder) {
     const { data: d, width: w, height: h } = PNG.sync.read(bytes);
@@ -39,8 +77,8 @@ export function reader({ n, goal }, map) {
     }
     let gold = 0, mint = 0, moved = 0, blue = 0;
     const base = selected?.pixels;
-    for (let y=205; y<515; y++) {
-      for (let i=4*(w*y+78), end=4*(w*y+630); i<end; i+=4) {
+    for (let y=top+1; y<bottom+5; y++) {
+      for (let i=4*(w*y+left-8), end=4*(w*y+right+19); i<end; i+=4) {
         const r=d[i], g=d[i+1], b=d[i+2];
         if (r>245 && g>185 && g<215 && b<65) gold++;
         if (r<115 && g>242 && b>145 && b<190) {

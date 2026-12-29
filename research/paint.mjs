@@ -7,18 +7,19 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import os from "node:os";
 import { createRequire } from "node:module";
 import { withYard } from "./paint-capture.mjs";
-import { fixtures, from, to } from "./paint-pixels.mjs";
+import { fixtures, layout } from "./paint-pixels.mjs";
 import { score, summary } from "./paint-score.mjs";
 
 const {values:args}=parseArgs({options:{
   file:{type:"string"},out:{type:"string"},label:{type:"string",default:"local"},
   channel:{type:"string",default:process.platform==="darwin"?"chrome":"chromium"},
   blocks:{type:"string",default:"2"},rounds:{type:"string",default:"1"},
-  rooms:{type:"string",default:"60,120,200"},
+  alternate:{type:"boolean",default:false},rooms:{type:"string",default:"60,120,200"},
 }});
+const view=layout(args.alternate);
 const blocks=Number(args.blocks), rounds=Number(args.rounds), rooms=args.rooms.split(",").map(Number);
 if(![blocks,rounds].every(n=>Number.isSafeInteger(n)&&n>0))throw Error("Expected positive blocks and rounds");
-if(!rooms.every(n=>fixtures.some(f=>f.n===n)) || new Set(rooms).size!==rooms.length)
+if(!rooms.every(n=>fixtures(view).some(f=>f.n===n)) || new Set(rooms).size!==rooms.length)
   throw Error("Expected a unique subset of rooms 60,120,200");
 const file=args.file?pathToFileURL(resolve(args.file)):new URL("../Play.html",import.meta.url);
 const started=new Date().toISOString();
@@ -42,7 +43,7 @@ for(const n of rooms) {
 }
 const sourceHashes=Object.fromEntries(sources.map(f=>[f,hash(new URL(f,import.meta.url))]));
 const receipt={
-  schema:"rts-movement/paint-v2",started,label:args.label,config:{blocks,rounds,rooms,from,to},
+  schema:"rts-movement/paint-v3",started,label:args.label,config:{blocks,rounds,rooms,view},
   htmlSHA256:hash(file),sourceHashes,original:fileURLToPath(file).split("/").at(-1),
   runtime:process.versions.bun?"Bun "+process.versions.bun:"Node "+process.version,
   playwright:createRequire(import.meta.url)("playwright/package.json").version,
@@ -56,7 +57,7 @@ const receipt={
 const write=()=>writeFileSync(join(out,"receipt.json"),JSON.stringify(receipt,null,2)+"\n");
 write();
 try{
- await withYard({channel:args.channel,file:file.href}, async(device,sample)=>{
+ await withYard({view,channel:args.channel,file:file.href}, async(device,sample)=>{
   receipt.device=device;
   write();
   console.log("Recording",plan.length,"trials for",args.label,device.browser,device.webgl);
