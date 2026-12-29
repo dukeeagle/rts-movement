@@ -277,6 +277,8 @@ export function arena(canvas, present, { articulated = false } = {}) {
           w.h + k * 0.056,
         );
       }
+    map.needsUpdate = true;
+    if (index < 0) return;
     const col = "#1b46ae";
     for (const z of goals) {
       const x = z.x - z.w / 2,
@@ -318,7 +320,6 @@ export function arena(canvas, present, { articulated = false } = {}) {
       g.fillRect(-8 + a * 3.1 - 1, start - 0.05, 2, 0.05);
       lozenge(-8 + a * 1.9, start - 0.025, 0.13, "#a88c5e");
     }
-    map.needsUpdate = true;
   }
   function sign(txt, x, y, width) {
     const [tex, ctx] = texture(1024, 160);
@@ -445,9 +446,11 @@ export function arena(canvas, present, { articulated = false } = {}) {
     box(5.2, -13.99, 8.72, 0.04, 1.36, brass, 0.8);
     box(5.2, -13.975, 8.6, 0.04, 1.24, oak, 0.86);
     sign(
-      ["I", "II", "III"][index] +
-        "   ·   " +
-        ["SELECTION", "CHOKEPOINT", "SPLIT FORCES"][index],
+      index < 0
+        ? "CROSSING"
+        : ["I", "II", "III"][index] +
+            "   ·   " +
+            ["SELECTION", "CHOKEPOINT", "SPLIT FORCES"][index],
       5.2,
       -13.945,
       7.4,
@@ -564,7 +567,9 @@ export function arena(canvas, present, { articulated = false } = {}) {
             .clone()
             .lerp(new T.Color(GLOW[state]), mix)
             .multiplyScalar(gain);
-      return [plain, lit(SELECTED, 0.62, 1.12), lit(PREVIEW, 0.72, 1.2)];
+      const red = color === BLUE ? new T.Color(0xb42e22)
+        : color === NAVY ? new T.Color(0x721715) : plain;
+      return [plain, lit(SELECTED, 0.62, 1.12), lit(PREVIEW, 0.72, 1.2), red];
     }
     function part(geo, color, [x, y, z], [w, h, d], turn = [], edge = true) {
       const place = (grow) => {
@@ -1053,7 +1058,10 @@ export function arena(canvas, present, { articulated = false } = {}) {
         )
           continue;
         place(out, i * 16, k * UNIT + bone, m);
-        if (repaint && p.tints) p.obj.setColorAt(i, p.tints[state]);
+        if (repaint && p.tints) {
+          const tint = state === PLAIN && agents[k].red ? 3 : state;
+          p.obj.setColorAt(i, p.tints[tint]);
+        }
         i++;
       }
       p.obj.count = i;

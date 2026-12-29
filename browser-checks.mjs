@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { gateTurns } from "./research/gate-sweep.mjs";
 import { spawn } from "./demo/rooms.js";
 
 const roster = spawn(60);
@@ -388,6 +389,67 @@ const trials = [
       assert.equal(await page.locator("#score").textContent(), "60 / 60");
       assert.equal(await room.textContent(), "COMPLETE");
       return "Chromium touch emulation at 390 × 844. All 60 units stopped in the goal within six simulated seconds.";
+    },
+  ],
+  [
+    "crossingReplay",
+    "Routing",
+    "Follow a trapped rider, rewind to the same pose and watch both squads finish",
+    async ({ page }) => {
+      // With the old sidestep and final approach these both timed out.
+      // Compare the actual bundle with the checked-in movement implementation.
+      const viewer = await page
+        .context()
+        .browser()
+        .newPage({ viewport: desktop });
+      viewer.setDefaultTimeout(15000);
+      try {
+        for (const [id, unit, tick] of [
+          [40051, 37, 944],
+          [40002, 42, 899],
+        ]) {
+          const { replay } = gateTurns({ case: id });
+          assert.equal(replay.missing, 0, "Unfinished crossing " + id);
+          const url = new URL("Play.html", import.meta.url);
+          url.search = new URLSearchParams({ gate: id, unit, tick }).toString();
+          await viewer.goto(url.href);
+          await viewer.locator("#film:enabled").waitFor();
+          const scrub = viewer.locator("#scrub");
+          const count = replay.n + replay.otherN;
+          assert.equal(await scrub.inputValue(), String(tick));
+          assert.equal(Number(await scrub.getAttribute("max")), replay.tick);
+          const image = () =>
+            viewer.screenshot({
+              clip: { x: 435, y: 245, width: 250, height: 215 },
+            });
+          const frozen = await image();
+          await viewer.locator("#runFilm").click();
+          await viewer.waitForFunction(
+            (start) => document.getElementById("scrub").valueAsNumber > start,
+            tick,
+          );
+          await viewer.locator("#jump").click();
+          await viewer.locator("#previousTick").click();
+          assert.equal(await scrub.inputValue(), String(tick - 1));
+          await scrub.press("End");
+          assert.equal(
+            await viewer.locator("#arrivals").innerText(),
+            count + " / " + count + " arrived",
+          );
+          assert(
+            !frozen.equals(await image()),
+            "The marked pose did not advance",
+          );
+          await viewer.locator("#jump").click();
+          assert(
+            frozen.equals(await image()),
+            "Seeking back changed the displayed pose",
+          );
+        }
+        return "Cases 40051 and 40002. Both arrival ticks matched the CLI and both marked frames reproduced pixel for pixel.";
+      } finally {
+        await viewer.close();
+      }
     },
   ],
 ];

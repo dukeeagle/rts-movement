@@ -11,7 +11,8 @@ import {
 import { keyEditor } from "../ui/keys.js";
 import { RTSController, Camera, Field, inside } from "../src/index.ts";
 import { arena, tile, ground } from "./arena.js";
-import { rooms, spawn } from "./rooms.js";
+import { watchCrossing } from "./gate-view.js";
+import { rooms, spawn, advanceGaits, resetGaits } from "./rooms.js";
 const $ = (id) => document.getElementById(id),
   canvas = $("stage"),
   gl = arena(canvas),
@@ -150,11 +151,7 @@ function start(n) {
   signal = undefined;
 
   units = spawn(room.n);
-  for (const u of units) {
-    u.stride = u.walk = 0;
-    u.lastX = u.x;
-    u.lastY = u.y;
-  }
+  resetGaits(units);
   animationTime = 0;
   settling = false;
   field = new Field(17, 14, room.walls);
@@ -250,7 +247,7 @@ function hoverId() {
 canvas.addEventListener("pointerleave", () => (dirty = true));
 canvas.addEventListener("lostpointercapture", () => (dirty = true));
 window.addEventListener("pointermove", () => {
-  if (!dirty && (input.down || hovered !== hoverId())) dirty = true;
+  if (input && !dirty && (input.down || hovered !== hoverId())) dirty = true;
 });
 for (const ev of [
   "pointerdown",
@@ -406,21 +403,6 @@ function renderUnits() {
     { units, selected: shownSelection, time: animationTime },
   );
 }
-// Advance at the simulation cadence, including a short easing tail after a stop.
-// Poses never feed back into pathfinding, hit tests, or the command queue.
-function advanceGaits() {
-  settling = false;
-  for (const u of units) {
-    const distance = Math.hypot(u.x - u.lastX, u.y - u.lastY);
-    u.lastX = u.x;
-    u.lastY = u.y;
-    u.stride += distance;
-    const weight = Math.min(1, (distance * 60) / u.speed);
-    u.walk += (weight - u.walk) * (weight > u.walk ? 0.32 : 0.24);
-    if (u.walk < 0.005) u.walk = 0;
-    else settling = true;
-  }
-}
 function frame(t) {
   const dt = Math.min(0.12, (t - now) / 1000);
   now = t;
@@ -442,7 +424,7 @@ function frame(t) {
       acc += dt * speed;
       while (acc >= 1 / 60) {
         field.step(units, 1 / 60);
-        advanceGaits();
+        settling = advanceGaits(units);
         acc -= 1 / 60;
       }
       dirty = true;
@@ -484,7 +466,9 @@ function frame(t) {
   }
   requestAnimationFrame(frame);
 }
-resize();
-window.onresize = resize;
-start(0);
-requestAnimationFrame(frame);
+if (!watchCrossing(gl, canvas, cam)) {
+  resize();
+  window.onresize = resize;
+  start(0);
+  requestAnimationFrame(frame);
+}

@@ -77,7 +77,7 @@ export function worldRoutes(T, parent, yaw=0) {
   }
   // Use the world point as identity when the queue advances and renumbers.
   let planted = new Map();
-  function pennant(p,index,pending,time,age,marker){
+  function pennant(p,index,pending,time,age,marker,height){
     let flag=flags[used++];
     if(!flag){
       const canvas=document.createElement("canvas");
@@ -118,7 +118,8 @@ export function worldRoutes(T, parent, yaw=0) {
     // A quick downward plant and short rebound. Pin the hoist and let a
     // travelling fold grow towards the forked end, keeping the number legible.
     const settle=pending ? 0 : Math.max(0,1-age/.26);
-    let h=(target ? 1.24 : active ? .78 : .71)-.17*settle*settle*Math.cos(age*23);
+    // Marker height is the top of the pole above the ground, in tiles.
+    let h=(height ?? (target ? 1.24 : active ? .78 : .71))-.17*settle*settle*Math.cos(age*23);
     const scale=active?1:.9;
     for (let i=0;i<used-1;i++) {
       const other=flags[i].mesh.position;
@@ -164,7 +165,7 @@ export function worldRoutes(T, parent, yaw=0) {
     }
     // Later orders have a known destination but no solved route yet.
     // Keep these pins in the same depth-tested batch as the active route.
-    for(const {at,index,kind} of markers)pennant(at,index,true,time,0,kind);
+    for(const {at,index,kind,height} of markers)pennant(at,index,true,time,0,kind,height);
     if(preview){
       const {to,field,formation}=preview;
       const plans=units

@@ -1081,24 +1081,41 @@ export class Field {
         // neighbors. Where space allows, step away from the occupied
         // bend and touching bodies before yielding. The same collision
         // and walking budget as any other waypoint apply on the next tick.
-        let x = b.x - a.x,
-          y = b.y - a.y;
-        for (const p of agents) {
-          if (p.path.length || distance(b, p) > d + 1e-6) continue;
-          x += b.x - p.x;
-          y += b.y - p.y;
-        }
-        const span = length2D(x, y);
-        if (span > 1e-6) {
-          const scale = this.radius / span;
-          const via = { x: b.x + x * scale, y: b.y + y * scale };
+        // If the first step would hit a nearby parked neighbor,
+        // include all parked bodies within reach of this sidestep.
+        // Leave other moving files room to clear the turn first.
+        for (const reach of [d + 1e-6, d + this.radius]) {
+          let x = b.x - a.x,
+            y = b.y - a.y;
+          for (const p of agents) {
+            if (p.path.length || distance(b, p) > reach) continue;
+            x += b.x - p.x;
+            y += b.y - p.y;
+          }
+          const span = length2D(x, y);
+          if (span > 1e-6) {
+            const scale = this.radius / span;
+            const via = { x: b.x + x * scale, y: b.y + y * scale };
+            if (
+              this.valid(via) &&
+              this.visible(b, via) &&
+              this.visible(via, seat) &&
+              agents.every((p) => p === b || distance(via, p) >= d)
+            ) {
+              b.path.unshift(via);
+              break;
+            }
+          }
           if (
-            this.valid(via) &&
-            this.visible(b, via) &&
-            this.visible(via, seat) &&
-            agents.every((p) => p === b || distance(via, p) >= d)
+            agents.some(
+              (p) =>
+                p !== a &&
+                p !== b &&
+                p.path.length &&
+                distance(b, p) < d + this.radius,
+            )
           )
-            b.path.unshift(via);
+            break;
         }
         seat.waitTicks = Math.ceil(d / (dt * a.speed));
         return;
@@ -1261,12 +1278,40 @@ export class Field {
     );
     const via = this.leaveContact(start, obstacles, field);
     if (!via) return false;
+    // On a long approach, backing out of a parked body's square
+    // clearance can steer into a teammate taking our current spot.
+    // The next contact would clear the bend and rebuild it each
+    // alternate tick. Let separation resolve the immediate crossing.
+    const center = goal.destination;
+    if (
+      mode === "parked" &&
+      end === 0 &&
+      remaining >= 3 * d &&
+      (via.x - start.x) * (goal.x - start.x) +
+        (via.y - start.y) * (goal.y - start.y) <
+        0 &&
+      center &&
+      agents.some((a) => {
+        const seat = a.path[0];
+        return (
+          a !== u &&
+          a.path.length === 1 &&
+          seat.destination?.x === center.x &&
+          seat.destination.y === center.y &&
+          distance(start, seat) < d &&
+          distance(a, via) < d &&
+          (goal.x - start.x) * (seat.x - a.x) +
+            (goal.y - start.y) * (seat.y - a.y) <
+            0
+        );
+      })
+    )
+      return false;
     // A worker can legally stand diagonally beside another body even
     // inside its square planning margin. Reverse the same visible exit on
     // arrival, leaving the last step to the original, circular contact.
-    const approach = contact === "blocked"
-      ? this.leaveContact(goal, obstacles, field)
-      : goal;
+    const approach =
+      contact === "blocked" ? this.leaveContact(goal, obstacles, field) : goal;
     if (!approach) return false;
     let leg = field.route(via, approach);
     // A parked unit can leave a valid passage narrower than the usual
@@ -1431,6 +1476,7 @@ export class Field {
     const center = order?.destination;
     if (order && center) {
       // Include bends near the final slot, never a queued waypoint.
+      const remaining = distance(a, order);
       if (
         this.travel ||
         order !== a.path.at(-1) ||
@@ -1440,8 +1486,7 @@ export class Field {
         head.pace ||
         head.march ||
         head.contactPace ||
-        (head !== order &&
-          (distance(a, order) <= d || distance(a, order) >= 3 * d))
+        (head !== order && (remaining <= d || remaining >= 6 * d))
       )
         return;
       const ticks = (head.blockedTicks ?? 0) + 1;
@@ -1469,10 +1514,11 @@ export class Field {
         )
       )
         return;
+      const contact = Math.min(step, d / 100);
       for (let i = 0; i < agents.length; i++) {
         const b = agents[i];
         const gap = distance(a, b) - d;
-        if (a === b || gap >= Math.min(step, d / 100)) continue;
+        if (a === b || gap >= contact) continue;
         // A queue can restart on the retry tick. With a gap between two
         // direct approaches, let a neighbor moving freely clear the way.
         if (
@@ -1482,6 +1528,27 @@ export class Field {
           distance(before[i], b) > before[i].budget / 2
         )
           continue;
+        if (head !== order) {
+          // A bend can stay clear as two neighbors settle across the
+          // segment leading to it. Replan the last leg out of this
+          // wedge before trying to reach the same sample again.
+          if (
+            !b.path.length &&
+            remaining > 2 * d &&
+            distance(a, head) > d &&
+            distance(b, head) >= d &&
+            agents.some(
+              (p) =>
+                p !== b &&
+                !p.path.length &&
+                distance(a, p) - d < contact &&
+                distance(p, head) >= d,
+            ) &&
+            this.detour(a, a, b, agents, "formation")
+          )
+            return;
+          if (remaining >= 3 * d) continue;
+        }
         const other = b.path.find(endpoint);
         if (
           other?.destination?.x === center.x &&
@@ -2324,11 +2391,13 @@ export class Field {
           s = before[i];
         // A blocked approach can alternate between a direct leg and a
         // detour without moving. Face the new leg only once the step
-        // survives contact. Keep the tolerance below a full slow stride.
+        // survives contact. For a formation, keep the old facing only
+        // when contact discarded the bend for a direct approach.
         if (
           s.goal &&
           !s.goal.destination &&
-          !s.order?.destination &&
+          (!s.order?.destination ||
+            (!s.goal.routed && a.path[0] === s.order)) &&
           distance(s, a) <= Math.min(facingTolerance, s.budget / 2)
         )
           a.heading = s.heading;

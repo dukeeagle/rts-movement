@@ -64,3 +64,28 @@ export function spawn(n) {
     };
   });
 }
+
+export function resetGaits(units) {
+  for (const u of units) {
+    u.stride = u.walk = 0;
+    u.lastX = u.x;
+    u.lastY = u.y;
+  }
+}
+
+// Advance at the simulation cadence, including a short easing tail after a stop.
+// Poses never feed back into pathfinding, hit tests, or the command queue.
+export function advanceGaits(units) {
+  let settling = false;
+  for (const u of units) {
+    const distance = Math.hypot(u.x - u.lastX, u.y - u.lastY);
+    u.lastX = u.x;
+    u.lastY = u.y;
+    u.stride += distance;
+    const weight = Math.min(1, (distance * 60) / u.speed);
+    u.walk += (weight - u.walk) * (weight > u.walk ? 0.32 : 0.24);
+    if (u.walk < 0.005) u.walk = 0;
+    else settling = true;
+  }
+  return settling;
+}

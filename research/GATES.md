@@ -21,7 +21,7 @@ Each side has `n` actors arranged `rank` across. `gap` is the opening, `width` t
 - Arrival requires every path to finish within half a radius of its assigned final slot. `stalled` means unfinished within the recorded budget, which ranges from 1,200 to 1,600 ticks. A longer replay can distinguish slow arrivals. Regions describe remaining positions relative to the two wall faces expanded by actor radius.
 - `reversals` counts cases with four sharp reversals in fewer than 30 ticks for one actor. Both steps must exceed a fifth of a full stride and the direction cosine must be below −0.85. Individual issue records count qualifying windows, which can overlap.
 - `overlaps` counts cases with more than 0.001 tiles of swept body overlap. `invalid` covers rejected orders, speed or wall violations, and consumed destinations missed by more than one stride.
-- A `clean` case arrives with no other flags. Flags can coincide. Mean and nearest-rank p95 ticks include all arrivals. The dashboard reports these counts separately. The full suite requires every one of these 1,256 crossings to finish cleanly. The extra 180 cases below also fail the suite on overlap, illegal moves, rejected orders or divergent saves. Their delay and reversal counts stay visible while the remaining cases are under study. The standalone sweep exits with status 1 on any flag.
+- A `clean` case arrives with no other flags. Flags can coincide. Mean and nearest-rank p95 ticks include all arrivals. The dashboard reports these counts separately. The full suite requires all 1,256 to finish without position reversals, overlap or invalid movement. Repeated facing changes are counted separately below. The extra 180 cases below also fail the suite on overlap, illegal moves, rejected orders or divergent saves. Their delay and reversal counts stay visible while the remaining cases are under study. The standalone sweep exits with status 1 on any enabled flag.
 
 ## Asymmetric traffic
 
@@ -55,3 +55,14 @@ Checkpoints cover cases 40001–40006 and 40061–40066. A run can resume exactl
 `bun research/gate-sweep.mjs --turns --facing --case=40064` reports abrupt turns on one leg of an order. It catches units that alternate headings even when separation cancels most of the requested movement. The check resets on a new leg. Four turns of at least 60 degrees in 30 ticks trigger a flag if each turn returns within 45 degrees of the previous starting angle and the unit ends within one body radius of its starting position.
 
 The report counts qualifying end ticks. Consecutive windows can overlap. `underThreshold` counts those where the last step was at most one fifth of a stride. `otherwiseClean` counts layouts where only the facing check flagged a problem. The dashboard subtracts those once from the movement total. Run with `--stress --facing` to inspect the other 180 layouts.
+
+## Watch a crossing
+
+Open `Play.html?gate=40051&unit=37&tick=944` in the built movement demo. The dashboard links to the first flagged turn, reversal or last step of an unfinished unit. The viewer runs the current movement build using the same starting ranks, orders and time limit as the diagnostic. A saved report may describe an older build.
+
+- Use 1–1256 for standard gates, 30001–30180 for varied approaches or 40001–40072 for queued turns. Omit the unit for an overview.
+- Click a unit to follow it. Blue starts on the left, red on the right. Gold marks the rider or soldier in focus.
+- Step with ← and →. Hold Shift to move a second. The tick button returns to the marked moment. Playback runs from ⅛× through 16×.
+- Run `bun research/gate-sweep.mjs --turns --case=40051 --facing --json` for the underlying measurements. Use `--stress` instead of `--turns` for varied gates and neither option for standard gates. All three suites check repeated turns in the parity report.
+
+The viewer records poses at 60 ticks per second. It reuses them when you scrub, so changing speed or losing a display frame never advances physics by a larger step.

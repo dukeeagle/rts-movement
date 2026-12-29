@@ -485,6 +485,7 @@
       }
     }
     /*movement-css*/
+    /*gate-css*/
   </style>
 </head>
 <body>
@@ -502,6 +503,8 @@
         <path fill="#f3e8cd" d="m14 7 10 8.500v5L14 12 4 20.500v-5z" /></svg
       >rts-movement
     </div>
+    <div id="caseName"><strong id="crossing"></strong><span id="crossingInfo"><b id="eastCount"></b> vs <b id="westCount"></b><span id="orderCount"></span></span></div>
+    <a id="practice">Training grounds</a>
     <nav>
       <button class="on"><b>I</b>Selection</button
       ><button><b>II</b>Chokepoint</button
@@ -524,6 +527,33 @@
   <div id="world">
     <canvas id="stage" aria-label="RTS training grounds"></canvas
     ><canvas id="overlay"></canvas>
+    <fieldset id="film" class="panel" aria-label="Crossing replay" disabled>
+      <div class="rulers">
+        <strong id="watched"></strong>
+        <output id="timecode" aria-live="off"></output>
+        <span id="arrivals"></span>
+      </div>
+      <div class="trackpad">
+        <input type="range" min="0" id="scrub" step="1" aria-label="Simulation tick" />
+      </div>
+      <div class="knobs">
+        <button id="runFilm" class="on" title="Play or pause (Space)">Play</button>
+        <button id="previousTick" title="Back one tick (←)">−1 tick</button>
+        <button id="nextTick" title="Forward one tick (→)">+1 tick</button>
+        <select id="filmSpeed" aria-label="Playback speed">
+          <option value=".125">⅛×</option>
+          <option value=".25">¼×</option>
+          <option value=".5">½×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+          <option value="4">4×</option>
+          <option value="8">8×</option>
+          <option value="16">16×</option>
+        </select>
+        <button id="jump" title="Return to the marked tick">Start</button>
+        <button id="focusUnit" title="Toggle the close view">Follow</button>
+      </div>
+    </fieldset>
     <section class="panel" id="mission">
       <div id="status"><span id="room"></span><span id="score"></span></div>
       <h1></h1>

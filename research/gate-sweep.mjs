@@ -2,8 +2,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { spawn } from "../demo/rooms.js";
-import { Field } from "../src/movement.ts";
+import { parseCrossings, prepareCrossing, atSlot } from "./gate-course.mjs";
 
 const cohortSize = 1256;
 const sha256 =
@@ -28,34 +27,13 @@ function layouts({ file, first, cohortSize, sha256 }) {
     "\r\n",
     "\n",
   );
-  const [header, ...rows] = csv.trimEnd().split("\n");
+  const rows = parseCrossings(csv, first);
   if (
     rows.length !== cohortSize ||
     createHash("sha256").update(csv).digest("hex") !== sha256
   )
     throw Error("Gate layout cohort changed");
-  const keys = header.split(",");
-  return rows.map((row, index) => {
-    const values = row
-      .split(",")
-      .map((v, i) => (keys[i] === "kind" ? v : Number(v)));
-    if (values[0] !== index + first) throw Error("Gate case out of sequence");
-    const item = Object.fromEntries(keys.map((key, i) => [key, values[i]]));
-    if (item.kind) {
-      item.seed = item.case;
-      item.jitter = 0.06;
-      const run =
-        Math.max(item.start, item.otherStart) +
-        item.target +
-        12 +
-        7 * item.queue;
-      item.budget = Math.max(
-        850,
-        Math.ceil((run * 90) / Math.min(item.speed, item.returnSpeed)),
-      );
-    }
-    return item;
-  });
+  return rows;
 }
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -84,52 +62,8 @@ export function facingBurst(state, tick, u, start, order, radius) {
 }
 
 function simulate(layout, budget, checks, first, facing) {
-  const {
-    n,
-    otherN = n,
-    rank,
-    otherRank = rank,
-    gap,
-    width,
-    shift,
-    stagger = 0,
-    spacing,
-    otherSpacing = spacing,
-    jitter,
-    speed,
-    returnSpeed,
-    start = 5,
-    otherStart = 5,
-    y = 0,
-    target = 5,
-    mixed,
-  } = layout;
-  const depth = layout.kind ? 10 : 6;
-  const walls = [-1, 1].map((side) => ({
-    x: shift + side * stagger,
-    y: side * (depth + gap / 4),
-    w: width,
-    h: 2 * depth - gap / 2,
-  }));
-  const size = layout.kind ? 20 : 14;
-  const makeField = () => new Field(size, size, walls);
-  const field = makeField();
-  const units = spawn(n + otherN);
-  let rng = layout.seed;
-  for (const [i, u] of units.entries()) {
-    const side = i < n ? -1 : 1;
-    const index = i < n ? i : i - n;
-    const across = i < n ? rank : otherRank;
-    const pitch = i < n ? spacing : otherSpacing;
-    rng = (Math.imul(1664525, rng) + 1013904223) >>> 0;
-    const offset = (rng / 2 ** 32 - 0.5) * jitter;
-    u.x =
-      side * ((i < n ? start : otherStart) + Math.floor(index / across) * 0.75);
-    u.y = side * (((index % across) - (across - 1) / 2) * pitch + offset);
-    if (layout.kind) u.y += i < n ? y : -y;
-    u.heading = 0;
-    u.speed = (i < n ? speed : returnSpeed) * (mixed && index % 2 ? 0.75 : 1);
-  }
+  const { n, width, stagger = 0, shift } = layout;
+  const { units, makeField, field, rejected } = prepareCrossing(layout);
   const result = {
     ...layout,
     budget,
@@ -140,38 +74,18 @@ function simulate(layout, budget, checks, first, facing) {
     overlap: false,
     invalid: null,
   };
-  const groups = [units.slice(0, n), units.slice(n)];
-  const goals = layout.kind
-    ? [
-        [target, 0],
-        [9, -2.4],
-        [12, 2.2],
-        [8, 6.6],
-      ]
-    : [
-        [target, 0],
-        [7, 2],
-      ];
-  for (let leg = 0; leg <= layout.queue; leg++) {
-    const [x, y] = goals[leg];
-    for (const [i, group] of groups.entries()) {
-      const sign = i ? -1 : 1;
-      const at = { x: x * sign, y: leg || layout.kind ? y * sign : 0 };
-      if (!field.order(group, at, "split", leg > 0)) {
-        result.invalid = { tick: 0, reason: "order rejected" };
-        const remaining = units.map(({ id, x, y, path }) => ({
-          id,
-          x,
-          y,
-          region: "approach",
-          points: path.length,
-          toSlot: null,
-        }));
-        return { ...result, remaining };
-      }
-    }
+  if (rejected) {
+    result.invalid = { tick: 0, reason: "order rejected" };
+    const remaining = units.map(({ id, x, y, path }) => ({
+      id,
+      x,
+      y,
+      region: "approach",
+      points: path.length,
+      toSlot: null,
+    }));
+    return { ...result, remaining };
   }
-  if (layout.reverse) units.reverse();
   const traces = units.map((u) => ({
     slot: u.path.at(-1),
     orders: u.path.filter((p) => p.destination),
@@ -248,6 +162,7 @@ function simulate(layout, budget, checks, first, facing) {
           if (!f.hit) {
             f.hit = {
               case: layout.case,
+              group: layout.kind ?? String(layout.n),
               id: u.id,
               leg: leg(rec),
               region: region(u),
@@ -306,7 +221,7 @@ function simulate(layout, budget, checks, first, facing) {
   const remaining = [];
   for (const [i, u] of units.entries()) {
     const toSlot = distance(u, traces[i].slot);
-    if (!u.path.length && toSlot <= field.radius / 2) continue;
+    if (atSlot(u, toSlot, field.radius)) continue;
     const rec = traces[i];
     remaining.push({
       id: u.id,
@@ -415,7 +330,10 @@ function sweep(cohort, { case: only, ticks, facing = false } = {}) {
     if (report.facing?.actors.at(-1)?.case === entry.case) {
       report.facing.cases++;
       if (!entry.reversals) report.facing.noReversals++;
-      if (clean) report.facing.otherwiseClean++;
+      if (clean) {
+        report.facing.otherwiseClean++;
+        group.facingOnly = (group.facingOnly ?? 0) + 1;
+      }
     }
     if (!entry.missing) arrivals.push(entry.tick);
     if (!clean) {
@@ -454,7 +372,7 @@ if (import.meta.main) {
   if (values.json) console.log(JSON.stringify(report));
   else {
     console.log(
-      `${report.clean}/${report.tested} clean · ${report.stalled} unfinished · ` +
+      `${report.clean - (report.facing?.otherwiseClean ?? 0)}/${report.tested} clean · ${report.stalled} unfinished · ` +
         `${report.reversals} reversing · ${report.overlaps} overlapping · ${report.invalid} invalid`,
     );
     if (report.facing) console.log(JSON.stringify(report.facing, null, 2));
@@ -469,5 +387,5 @@ if (import.meta.main) {
             (r.invalid ? " · " + r.invalid.reason : ""),
         );
   }
-  if (report.issues.length) process.exitCode = 1;
+  if (report.issues.length || report.facing?.cases) process.exitCode = 1;
 }

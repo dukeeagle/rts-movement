@@ -1,0 +1,181 @@
+#film,
+#caseName,
+#practice {
+  display: none;
+}
+.watching header nav,
+.watching header .cluster,
+.watching #world > :not(#stage, #film) {
+  display: none;
+}
+.watching #caseName {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  font-size: 19px;
+}
+#crossingInfo {
+  color: var(--muted);
+  font-size: 15px;
+}
+.watching #practice {
+  display: block;
+  color: var(--blue);
+  font-weight: 600;
+  text-underline-offset: 4px;
+}
+.watching #film {
+  display: grid;
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(730px, calc(100% - 24px));
+  min-inline-size: 0;
+  margin: 0;
+  padding: 14px 18px;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+#film .rulers,
+#film .knobs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+#film .rulers {
+  font-size: 16px;
+  font-weight: 600;
+}
+#eastCount,
+#film #watched {
+  color: var(--blue);
+}
+#westCount {
+  color: #a32418;
+}
+#film #arrivals {
+  color: var(--muted);
+}
+#film button,
+#film select {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  min-width: 0;
+}
+#film button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+#film select {
+  height: 36px;
+  width: 79px;
+  padding: 0 6px;
+  background-color: var(--paper);
+  font: 600 16px var(--serif);
+  color: var(--ink);
+}
+#film #runFilm {
+  width: 94px;
+  border-color: #12317d;
+}
+#film #focusUnit,
+#film #jump {
+  width: 104px;
+}
+#film #focusUnit[aria-pressed="true"] {
+  color: var(--blue);
+  border-color: var(--blue);
+}
+#film .trackpad {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 35px;
+}
+#scrub {
+  margin: 0;
+  accent-color: var(--blue);
+  cursor: pointer;
+  width: 100%;
+}
+#film .trackpad::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  left: clamp(7px, var(--event, -1px), 100% - 7px);
+  top: 3px;
+  width: 7px;
+  height: 7px;
+  background: var(--brass);
+  transform: translateX(-50%) rotate(45deg);
+}
+@media (max-width: 760px) {
+  .watching #caseName {
+    order: 3;
+    width: 100%;
+    justify-content: center;
+    font-size: 17px;
+  }
+  .watching #film {
+    bottom: 10px;
+    padding: 12px 14px;
+  }
+  #film .rulers {
+    font-size: 14px;
+  }
+  #film .knobs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+  #film .knobs :is(button, select) {
+    width: 100% !important;
+    white-space: nowrap;
+    padding: 0 2px;
+  }
+}
+@media (max-width: 470px) {
+  #film .rulers {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    row-gap: 1px;
+  }
+  #film #timecode {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  #film .trackpad {
+    height: 30px;
+  }
+}
+@media (max-height: 480px) {
+  .watching header {
+    height: 46px;
+    flex-wrap: nowrap;
+  }
+  .watching #world {
+    height: calc(100dvh - 46px);
+  }
+  .watching #caseName {
+    order: 0;
+    width: auto;
+  }
+  .watching #crossingInfo {
+    display: none;
+  }
+  .watching #film {
+    bottom: 5px;
+    padding: 8px 12px;
+  }
+  #film .knobs {
+    display: flex;
+    gap: 4px;
+  }
+  #film .knobs :is(button, select) {
+    height: 30px;
+    font-size: 14px;
+  }
+  #film .trackpad {
+    height: 24px;
+  }
+}
