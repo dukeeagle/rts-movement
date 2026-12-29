@@ -785,7 +785,7 @@ export class Field {
   private slotBlockers(
     start: Point,
     goal: Agent["path"][number],
-    agents: Agent[],
+    agents: readonly Agent[],
     direct: boolean,
   ) {
     const d = this.radius * 2;
@@ -870,7 +870,7 @@ export class Field {
     u: Agent,
     start: Point,
     blocker: Agent,
-    agents: Agent[],
+    agents: readonly Agent[],
     contact: "parked" | "arriving" | "blocked",
   ) {
     const next = u.path[0];
@@ -1013,6 +1013,22 @@ export class Field {
   }
   // A moving pursuit target can change every tick. Wait for a full body
   // length of denied travel before planning a detour on an automatic route.
+  // A long-lived job can detect a jam across multiple bends, even when
+  // neighbors keep nudging it enough to reset the per-step contact test.
+  // Try a route around a touching body before giving up the current slot.
+  retryContact(a: Agent, bodies: readonly Agent[]): boolean {
+    if (!a.path.length) return false;
+    for (const neighbor of bodies) {
+      if (
+        neighbor !== a &&
+        distance(a, neighbor) < 2 * this.radius + 0.002 &&
+        this.detour(a, a, neighbor, bodies, "blocked")
+      )
+        return true;
+    }
+    return false;
+  }
+
   private recoverContact(a: Agent, agents: Agent[], step: number) {
     const head = a.path[0],
       d = 2 * this.radius;
