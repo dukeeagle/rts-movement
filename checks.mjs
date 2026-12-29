@@ -370,6 +370,9 @@ export function movementChecks(api, check) {
         // approaching rear ranks seal the exit of the opposing column.
         traffic(12, 1.5, true, 34),
         traffic(12, 2.25, false, 7),
+        // Four deep files can seal both exits during the turn.
+        traffic(18, 2.25, false, 34),
+        traffic(18, 2.49, true, 34),
         // Four lanes fit at the posts but do not leave room for the slower
         // file to turn. Measuring swept distance catches the overlap.
         ...[[2.04, 28], [2.08, 70]].map(([gap, seed]) =>

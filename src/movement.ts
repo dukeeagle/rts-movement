@@ -1398,6 +1398,15 @@ export class Field {
       }
     }
 
+    // Four equal files moving in lockstep can seal both exits.
+    // Stagger the outer leaders by one body so a turning rank can pass.
+    const speed = f.units[0].unit.speed;
+    const balanced =
+      two && lanes.size === 4 && [...lanes.values()].every(
+        (lane) =>
+          4 * lane.length === f.units.length + b.units.length &&
+          lane.every(({ unit }) => unit.speed === speed),
+      );
     // The far ranks enter first. Leave one body at approach pace
     // between entries. Once inside, each file can use full speed,
     // so cap the interval at two bodies to avoid runaway delays.
@@ -1406,7 +1415,11 @@ export class Field {
         (a, b) =>
           a.depth - b.depth || a.travel - b.travel || a.unit.id - b.unit.id,
       );
-      let arrival = 0;
+      const lead = lane[0];
+      const outside = Math.abs(lead.start[y] - center) > pitch;
+      let arrival = balanced && outside
+        ? lead.travel / speed + d / speed
+        : 0;
       for (const { unit, end, start, exit, travel } of lane) {
         arrival = Math.max(arrival, travel / unit.speed);
         const pace = Math.min(unit.speed, travel / arrival);
