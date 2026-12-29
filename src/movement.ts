@@ -20,6 +20,8 @@ export type Agent = Point & {
     routed?: boolean;
     /** Consecutive blocked steps on this sample, for save/replay. */
     blockedTicks?: number;
+    /** A wall bend was inserted before this pursuit sample after contact. */
+    repairedBend?: Point;
     /** Preserve the current flank when a close approach has to detour. */
     pursuit?: "direct" | "detour";
   })[];
@@ -30,8 +32,10 @@ export type Agent = Point & {
 // also leave the outgoing leg clear for every intermediate tick.
 const grazing = 0.00001;
 const cornerMargin = 0.015;
+const facingTolerance = 0.01;
 type Waypoint = Agent["path"][number];
 type Motion = Point & {
+  heading: number;
   goal: Waypoint | undefined;
   length: number;
   order?: Waypoint;
@@ -1509,10 +1513,19 @@ export class Field {
         const dy = a.y - start.y + excess * share * ny;
         const scale = Math.min(1, start.budget / (length2D(dx, dy) || 1));
         const p = { x: start.x + dx * scale, y: start.y + dy * scale };
+        // Once a pursuer has rounded a repaired bend, a small slide
+        // behind the wall can force it to repeat the same turn.
+        const protect =
+          start.goal.repairedBend &&
+          start.goal === a.path[0] &&
+          distance(start, p) <= start.budget / 2 &&
+          distance(p, start.goal.repairedBend) <= start.budget;
         if (
           this.valid(p) &&
           this.visible(start, p) &&
-          (both || !a.path.length || this.visible(p, a.path[0], -grazing))
+          ((both && !protect) ||
+            !a.path.length ||
+            this.visible(p, a.path[0], -grazing))
         ) {
           a.x = p.x;
           a.y = p.y;
@@ -1665,6 +1678,10 @@ export class Field {
       !agents.some((b) => b !== a && distance(b, head) < 2.5 * this.radius)
     )
       a.path[0] = { ...head, routed: true };
+    if (leg.length === 1 && a.path.find(endpoint)?.pursuit) {
+      const { x, y } = leg[0];
+      a.path[0] = { ...a.path[0], repairedBend: { x, y } };
+    }
     a.path.unshift(
       ...leg.map((p) =>
         head.pace !== undefined
@@ -1847,6 +1864,7 @@ export class Field {
       this.fileThrough(agents);
     const before: Motion[] = agents.map((a) => ({
       budget: a.speed * dt,
+      heading: a.heading,
       x: a.x,
       y: a.y,
       goal: a.path[0]?.waitTicks ? undefined : a.path[0],
@@ -1890,7 +1908,7 @@ export class Field {
         }
         // Interpolation spans one tick. When the chord would cut a wall,
         // finish at the last visible sample and continue on the next tick.
-        if (d > 0.01) a.heading = bearing(b.x - a.x, b.y - a.y);
+        if (d > facingTolerance) a.heading = bearing(b.x - a.x, b.y - a.y);
         if (d <= travel) {
           if (b !== first && contacts && !this.visible(before[index], b)) break;
           a.x = b.x;
@@ -2091,6 +2109,16 @@ export class Field {
       for (let i = 0; i < agents.length; i++) {
         const a = agents[i],
           s = before[i];
+        // A blocked approach can alternate between a direct leg and a
+        // detour without moving. Face the new leg only once the step
+        // survives contact. Keep the tolerance below a full slow stride.
+        if (
+          s.goal &&
+          !s.goal.destination &&
+          !s.order?.destination &&
+          distance(s, a) <= Math.min(facingTolerance, s.budget / 2)
+        )
+          a.heading = s.heading;
         // A contact can brake us before we actually reach a curve sample.
         // Advancing to the next one then reconstructing this bend on every
         // other tick reverses the walk against the same obstacle.
