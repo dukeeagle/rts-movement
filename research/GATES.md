@@ -38,3 +38,14 @@ IDs 30001–30180 also seed the jitter stream. The six families have 30 cases ea
 The report groups cases by `byKind`. Each issue records the last first crossing and the last completion in each direction, eastbound then westbound. A null means some actors on that side have yet to pass the farthest wall face or finish. `leg` counts orders starting at one. `firstMissing` is the first unfinished actor in processing order, and `lastMove` is its last step longer than 0.0000001 tiles. Use a single case to inspect every remaining actor.
 
 The first six IDs in each block of 60 restore the complete roster from JSON at tick 120 on a fresh field. The report counts only checkpoints with at least one later frame. Every subsequent frame through arrival or timeout must serialize identically. A mismatch records its case and tick and counts as invalid. This cohort uses the same swept overlap, speed, wall, waypoint, arrival and reversal checks as the original.
+
+## Queued turns after a crossing
+
+```sh
+bun research/gate-sweep.mjs --turns --json
+bun research/gate-sweep.mjs --turns --case=40003
+```
+
+Cases 40001–40072 use a separate frozen set of approaches. Each side receives the crossing order and then two or three more destinations before the first tick. The two groups have 36 cases each. We vary the opening, initial ranks, speeds, stagger and handling order. Each run uses the same per-unit stride, overlap, gate progress and route checks as the varied crossings.
+
+Checkpoints cover cases 40001–40006 and 40061–40066. A run can resume exactly and still stall. The full parity run rejects invalid movement, overlaps and restore mismatches. The standalone command also returns a failure for reversals and unfinished routes. Keep the three suites separate because their difficulty and sampling differ.

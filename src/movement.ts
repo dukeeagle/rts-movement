@@ -860,7 +860,7 @@ export class Field {
       seat.pace ||
       seat.contactPace ||
       seat.march ||
-      u.path[0].waitTicks ||
+      u.path.some((p) => p.waitTicks) ||
       !u.speed ||
       dt <= 0
     )
@@ -886,16 +886,50 @@ export class Field {
       const parked = agents.filter(
         (p) => !p.path.length && distance(p, order) < 2 * d,
       );
-      if (
-        parked.length < 3 ||
-        !this.enclosedSlot(order, [...parked, seat]) ||
-        this.enclosedSlot(order, parked)
-      )
-        continue;
+      if (parked.length < 3 || this.enclosedSlot(order, parked)) continue;
+      const length = this.remainingLength(a);
+      const joint = !this.enclosedSlot(order, [...parked, seat]);
+      if (joint) {
+        // Two neighbors can seal the last two openings together. Yield
+        // before contact if a second file is on its final approach and
+        // expected to close the other gap before the detour is complete.
+        if (distance(a, u) > d + a.speed * dt) continue;
+        const closing = agents.some((p) => {
+          if (p === u || p === a || !p.speed || p.path[0]?.waitTicks)
+            return false;
+          const next = p.path.at(-1);
+          return (
+            next?.destination?.x === center.x &&
+            next.destination.y === center.y &&
+            !next.pace &&
+            !next.contactPace &&
+            !next.march &&
+            distance(next, order) < 2 * d &&
+            p.path.find(endpoint) === next &&
+            this.remainingLength(p) / p.speed < length / a.speed &&
+            this.enclosedSlot(order, [...parked, seat, next])
+          );
+        });
+        if (!closing) continue;
+      }
       // Allow a body of clearance on either side of the turn.
-      u.path[0].waitTicks = Math.ceil(
-        (this.remainingLength(a) + 2 * d) / (a.speed * dt),
-      );
+      u.path[0].waitTicks = Math.ceil((length + 2 * d) / (a.speed * dt));
+      if (joint) {
+        // Waiting on the detour itself can block the gap. When possible
+        // yield a body outward, then wait at the start of the return leg.
+        const scale = d / (distance(u, order) || 1);
+        const via = {
+          x: u.x + (u.x - order.x) * scale,
+          y: u.y + (u.y - order.y) * scale,
+        };
+        if (
+          this.valid(via) &&
+          this.visible(u, via) &&
+          this.visible(via, u.path[0]) &&
+          agents.every((b) => b === u || distance(via, b) >= d)
+        )
+          u.path.unshift(via);
+      }
       return;
     }
   }
@@ -1230,6 +1264,26 @@ export class Field {
       x: dx ? a.x - Math.sign(dx) * cornerMargin : entry.x,
       y: dy ? a.y - Math.sign(dy) * cornerMargin : entry.y,
     };
+    // A near entry can already be within one stride, but the next
+    // file pins us against the post. Step along the outside face to
+    // give it room to pass, keeping our original entry and exit.
+    if (distance(a, entry) <= stride) {
+      const side = {
+        x: dy ? a.x + Math.sign(a.x - entry.x) * (d + cornerMargin) : via.x,
+        y: dx ? a.y + Math.sign(a.y - entry.y) * (d + cornerMargin) : via.y,
+        pace: entry.pace,
+      };
+      if (
+        this.valid(side) &&
+        this.visible(a, side) &&
+        this.visible(side, entry) &&
+        agents.every((p) => p === a || distance(p, side) >= d)
+      ) {
+        a.path.unshift(side);
+        entry.waitTicks = Math.ceil(d / stride);
+        return;
+      }
+    }
     if (this.valid(via) && this.visible(a, via) && this.visible(via, exit))
       a.path[0] = { ...entry, ...via };
     for (const b of agents) {
@@ -2057,9 +2111,13 @@ export class Field {
             (a.path.length &&
               !this.visible(a, a.path[0]) &&
               this.visible(a, s.goal, -grazing)))
-        )
+        ) {
           a.path.unshift(s.goal);
-        else if (s.goal && s.goal === a.path[0] && !s.goal.destination) {
+          // A blocked turn can be consumed and restored every tick,
+          // bypassing the normal contact-recovery branch below.
+          if (s.goal.laneHalfWidth && s.budget && distance(s, a) < 1e-6)
+            this.clearEntry(a, s.budget, agents);
+        } else if (s.goal && s.goal === a.path[0] && !s.goal.destination) {
           const moved = distance(s, a);
           // The last two body widths allow very little room to turn. A
           // crowded approach can creep in place without fully stopping.

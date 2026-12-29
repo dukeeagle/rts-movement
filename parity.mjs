@@ -1,7 +1,7 @@
 import { browserChecks } from "./browser-checks.mjs";
 import * as movement from "./src/index.ts";
 import { movementChecks } from "./checks.mjs";
-import { gateSweep, gateStress } from "./research/gate-sweep.mjs";
+import { gateSweep, gateStress, gateTurns } from "./research/gate-sweep.mjs";
 import { formationSweep } from "./research/formation-sweep.mjs";
 import { writeReport } from "./report.mjs";
 
@@ -64,11 +64,17 @@ console.log(
     `${gates.reversals} reversing, ${gates.overlaps} overlapping, ${gates.invalid} invalid`,
 );
 const stress = gateStress();
-console.log(
-  `${stress.clean}/${stress.tested} varied gate layouts clean, ${stress.stalled} unfinished, ` +
-    `${stress.reversals} reversing, ${stress.overlaps} overlapping, ${stress.invalid} invalid, ` +
-    `${stress.checkpoints.matched}/${stress.checkpoints.tested} saves resumed exactly`,
-);
+const turns = gateTurns();
+for (const [name, batch] of [
+  ["varied gates", stress],
+  ["queued crossings", turns],
+]) {
+  console.log(
+    `${batch.clean}/${batch.tested} ${name} clean, ${batch.stalled} unfinished, ` +
+      `${batch.reversals} reversing, ${batch.overlaps} overlapping, ${batch.invalid} invalid, ` +
+      `${batch.checkpoints.matched}/${batch.checkpoints.tested} saves resumed exactly`,
+  );
+}
 writeReport(report, {
   version: 1,
   repo: "rts-movement",
@@ -76,14 +82,18 @@ writeReport(report, {
   formations,
   gates,
   stress,
+  turns,
 });
 // Keep the known complete crossings green. The larger variations still
 // have unresolved delays. Physics or replay errors invalidate either set.
 if (
   gates.clean !== gates.tested ||
-  stress.invalid ||
-  stress.overlaps ||
-  stress.checkpoints.matched !== stress.checkpoints.tested
+  [stress, turns].some(
+    (row) =>
+      row.invalid ||
+      row.overlaps ||
+      row.checkpoints.matched !== row.checkpoints.tested,
+  )
 )
   process.exitCode = 1;
 console.log(

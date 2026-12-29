@@ -16,6 +16,12 @@ const stress = {
   sha256: "a3b883757decf26465e5e43bfc139e50ad4f753e9bec8fb18d027a01c2b3e80d",
   first: 30001,
 };
+const turns = {
+  file: "gate-turns.csv",
+  cohortSize: 72,
+  sha256: "eb1e1329938861e9f4e4f2d98669eec89ff541f08a5b59ca9587399413fff3da",
+  first: 40001,
+};
 
 function layouts({ file, first, cohortSize, sha256 }) {
   const csv = readFileSync(new URL(file, import.meta.url), "utf8").replaceAll(
@@ -54,7 +60,7 @@ function layouts({ file, first, cohortSize, sha256 }) {
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
-function simulate(layout, budget, checks) {
+function simulate(layout, budget, checks, first) {
   const {
     n,
     otherN = n,
@@ -162,9 +168,8 @@ function simulate(layout, budget, checks) {
     const before = units.map(({ x, y }) => ({ x, y }));
     field.step(units, 1 / 60, true);
     result.tick = tick;
-    // Three batches of six consecutive IDs cover every stress family.
     // Compare each frame, including pending turns, waits and assigned slots.
-    if (checks && (layout.case - stress.first) % 60 < 6 && tick >= 120) {
+    if (checks && (layout.case - first) % 60 < 6 && tick >= 120) {
       const state = JSON.stringify(units);
       if (tick === 120) {
         copy = JSON.parse(state);
@@ -287,6 +292,7 @@ const counts = () => ({
 
 export const gateSweep = (options) => sweep(standard, options);
 export const gateStress = (options) => sweep(stress, options);
+export const gateTurns = (options) => sweep(turns, options);
 
 function sweep(cohort, { case: only, ticks } = {}) {
   const { first, cohortSize, sha256 } = cohort;
@@ -304,7 +310,7 @@ function sweep(cohort, { case: only, ticks } = {}) {
     sha256,
     tickLimit: ticks ?? null,
     ...counts(),
-    ...(cohort === stress
+    ...(cohort !== standard
       ? {
           byKind: {},
           checkpoints: {
@@ -323,13 +329,15 @@ function sweep(cohort, { case: only, ticks } = {}) {
     const outcome = simulate(
       layout,
       ticks ?? layout.budget,
+      // The first six layouts in each block cover all families.
       report.checkpoints,
+      first,
     );
     const { remaining, ...entry } = outcome;
     const clean =
       !entry.missing && !entry.reversals && !entry.overlap && !entry.invalid;
     const group =
-      cohort === stress
+      cohort !== standard
         ? (report.byKind[layout.kind] ??= counts())
         : (report.bySize[layout.n] ??= counts());
     for (const row of [report, group]) {
@@ -362,11 +370,14 @@ if (import.meta.main) {
     options: {
       json: { type: "boolean" },
       stress: { type: "boolean" },
+      turns: { type: "boolean" },
       case: { type: "string" },
       ticks: { type: "string" },
     },
   });
-  const report = (values.stress ? gateStress : gateSweep)({
+  if (values.stress && values.turns) throw Error("Choose --stress or --turns");
+  const run = values.turns ? gateTurns : values.stress ? gateStress : gateSweep;
+  const report = run({
     case: values.case === undefined ? undefined : Number(values.case),
     ticks: values.ticks === undefined ? undefined : Number(values.ticks),
   });
@@ -380,7 +391,7 @@ if (import.meta.main) {
     else
       for (const r of report.issues)
         console.log(
-          `${r.kind ? "--stress " : ""}--case=${r.case} · seed ${r.seed} · ` +
+          `${values.turns ? "--turns " : values.stress ? "--stress " : ""}--case=${r.case} · seed ${r.seed} · ` +
             (r.kind ? `${r.kind} ${r.n} vs ${r.otherN}` : `${r.n} per side`) +
             ` · ${r.missing} missing · ` +
             `${r.reversals} reversals · min separation ${r.minSeparation?.toFixed(5) ?? "n/a"}` +
