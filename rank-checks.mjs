@@ -11,16 +11,20 @@ export function checkRankTurns(Field) {
       speed, heading: 0, path: [],
     }));
     assert(field.order(rank, { x: 6, y: targetY }, shape));
-    const slots = rank.map(a => a.path.at(-1));
+    const slots = rank.map((a) => a.path.at(-1));
     if (queue) assert(field.order(rank, { x: 9, y: targetY }, shape, true));
-    const ends = rank.map(a => a.path.at(-1));
+    const ends = rank.map((a) => a.path.at(-1));
     const passed = new Set();
     const last = new Map();
     const step = speed / 60;
     let flips = 0;
     // Allow a second crossing for the detour and three tiles for the queue.
     const budget = Math.ceil((2 * (6 + x) + 3) / step);
-    for (let tick = 0; tick < budget && rank.some(a => a.path.length); tick++) {
+    for (
+      let tick = 0;
+      tick < budget && rank.some((a) => a.path.length);
+      tick++
+    ) {
       if (tick === Math.round(x / step)) {
         field = new Field(18, 18, walls);
         rank = JSON.parse(JSON.stringify(rank));
@@ -226,9 +230,48 @@ function checkContactRecovery(Field) {
       if (tick && Math.cos(heading - rank[3].heading) < 0.5) flips++;
     }
     assert(flips < 4, "The approach kept snapping back to a blocked turn");
-    assert(rank.every(a => !a.path.length));
+    assert(rank.every((a) => !a.path.length));
     assert(gap(rank[1], { x: 8, y: 7.85 }) < open.radius / 2);
     assert(gap(rank[3], { x: 8.69, y: 8.54 }) < open.radius / 2);
+  }
+
+  // When the empty slot is behind the last rank, its returning owner
+  // needs a gap. In the second rank the sidestep and wait overlap.
+  for (const actors of [
+    [
+      [-0.7, -0.7],
+      [0, -0.7],
+      [-0.7, 0],
+      [-0.35, 0.7],
+      [0.35, 0.7],
+      [1.1, -0.7, 0, 0, 60],
+      [1.4, -0.3, 0.7, 0],
+    ],
+    [
+      [0.7, 0],
+      [0, 0.7],
+      [0, -0.7],
+      [-0.55, 0.2, 0, 0, 60],
+      [-0.6, -0.3, -0.7, 0],
+      [1.8, -3.5, -1.4, 0],
+      [2.5, -4.2, -0.7, -0.7],
+    ],
+  ]) {
+    const destination = { x: 0, y: 0 };
+    const rank = actors.map(([x, y, gx, gy, waitTicks], i) => {
+      const a = unit(i + 1, x, y, 1.4);
+      if (gx !== undefined)
+        a.path.push({ x: gx, y: gy, destination, waitTicks });
+      return a;
+    });
+    const slots = rank.map((a) => a.path[0] ?? { x: a.x, y: a.y });
+    const yard = new Field(10, 10, []);
+    run(yard, rank, 300);
+    assert(
+      rank.every(
+        (a, i) => !a.path.length && gap(a, slots[i]) < yard.radius / 2,
+      ),
+    );
   }
 
   // Passing an occupied bend cannot discard an occupied endpoint.
@@ -288,10 +331,13 @@ function checkContactRecovery(Field) {
   ].map(([x, y], i) => unit(i + 2, x, y, 1.25));
   const lane = new Field(20, 20, wall);
   assert(lane.order(line, { x: -8, y: 9.7 }, "staggered"));
-  const slots = line.map(u => [u.path.at(-1).x, u.path.at(-1).y]);
+  const slots = line.map((u) => [u.path.at(-1).x, u.path.at(-1).y]);
   run(lane, [post, ...line], 1100);
-  assert.deepEqual(line.map(u => [u.x, u.y]), slots);
-  assert(line.every(u => !u.path.length));
+  assert.deepEqual(
+    line.map((u) => [u.x, u.y]),
+    slots,
+  );
+  assert(line.every((u) => !u.path.length));
   assert.deepEqual([post.x, post.y], [1.1, 1.304]);
 
   // Room at both destinations, but only one traveler can take the
@@ -325,5 +371,66 @@ function checkContactRecovery(Field) {
     if (width > 0.5) assert(!walker.path.length && gap(walker, exit) < 1e-8);
     else assert(walker.path.length && walker.y > left.y && walker.y < right.y);
     assert.deepEqual([left.x, left.y, right.x, right.y], [1.136, -0.155, 1.625 - width, 1.002]);
+  }
+}
+
+// A faster follower will cut across the front slot when one file
+// is delayed at the first turn. Only a live, shared route can slow it.
+export function checkTurnPacing(Field) {
+  const dt = 1 / 60;
+  for (const mode of ["mixed", "stop", "replace", "synchronized"]) {
+    const field = new Field(12, 12, []);
+    const units = [
+      { id: 1, x: -0.345, y: -2, speed: 2, heading: 0, path: [] },
+      { id: 2, x: 0.345, y: -4, speed: 1.5, heading: 0, path: [] },
+    ];
+    for (const x of [0, 6])
+      assert(
+        field.order(units, { x, y: 0 }, "block", true, mode === "synchronized"),
+      );
+    const [rear, front] = units;
+    const goals = units.map((u) => u.path.map((p) => [p.x, p.y]));
+    const pace = rear.path[0].pace;
+    front.path[0].waitTicks = 30;
+    for (let t = 0; t < 30; t++) field.step(units, dt, true);
+    assert.equal(front.y, -4);
+    assert(Math.abs(rear.y + 2 - pace / 2) < 1e-9);
+    if (mode === "stop") front.path = [];
+    if (mode === "replace")
+      assert(field.order([front], { x: 0, y: -10 }, "block"));
+    const y = rear.y;
+    field.step(units, dt, true);
+    const speed = (rear.y - y) / dt;
+    if (mode !== "mixed") {
+      assert(
+        Math.abs(speed - pace) < 1e-9,
+        mode + " inherited a regrouping delay",
+      );
+      continue;
+    }
+    assert(speed < pace);
+    const restored = JSON.parse(JSON.stringify(units));
+    const resume = new Field(12, 12, []);
+    const crossed = [];
+    for (let t = 1; t <= 600 && units.some((u) => u.path.length); t++) {
+      field.step(units, dt, true);
+      resume.step(restored, dt, true);
+      assert.deepEqual(restored, units);
+      for (const [i, u] of units.entries()) {
+        if (u.path.length === 1) crossed[i] ??= t;
+        assert.deepEqual(
+          u.path.map((p) => [p.x, p.y]),
+          goals[i].slice(2 - u.path.length),
+        );
+      }
+    }
+    assert(
+      Math.abs(crossed[0] - crossed[1]) <= 1,
+      "The two files missed the turn",
+    );
+    units.forEach((u, i) => {
+      assert.equal(u.path.length, 0);
+      assert.deepEqual([u.x, u.y], goals[i][1]);
+    });
   }
 }

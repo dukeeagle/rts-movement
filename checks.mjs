@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { rooms, spawn } from "./demo/rooms.js";
-import { checkParkedRoute, checkRankTurns } from "./rank-checks.mjs";
+import { checkParkedRoute, checkRankTurns, checkTurnPacing } from "./rank-checks.mjs";
 import { marchChecks } from "./march-checks.mjs";
 
 // CI runs the built package. The dashboard runs these same assertions directly
@@ -354,6 +354,12 @@ export function movementChecks(api, check) {
     "Formations",
     "Measure overlap and arrival spread as mixed ranks cross",
     () => traffic(6, 0),
+  );
+  check(
+    "queuedTurn",
+    "Formations",
+    "Regroup at a queued turn and release the file if its neighbor stops",
+    () => checkTurnPacing(Field),
   );
   check(
     "singleFile",

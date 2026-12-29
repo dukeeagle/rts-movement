@@ -1,4 +1,5 @@
 import columns from "../research/gate-columns.csv";
+import { columnSample, sampleFor } from "../research/column-samples.mjs";
 import ordinary from "../research/gate-layouts.csv";
 import varied from "../research/gate-stress.csv";
 import queued from "../research/gate-turns.csv";
@@ -73,7 +74,11 @@ export function watchCrossing(gl, canvas, cam) {
   const params = new URLSearchParams(location.search);
   const number = Number(params.get("gate"));
   if (!Number.isSafeInteger(number) || number < 1) return false;
-  const [first, csv] = cohorts.find(([start]) => start <= number);
+  const sample = sampleFor(number);
+  if (sample > sampleFor(0xffffffff - 959)) return false;
+  const [base, source] = cohorts.find(([start]) => start <= number);
+  const { first, csv } =
+    sample > 0 ? columnSample(sample) : { first: base, csv: source };
   const layout = parseCrossings(csv, first)[number - first];
   if (!layout) return false;
   const { field, units, walls, rejected } = prepareCrossing(layout);

@@ -88,14 +88,10 @@ writeReport(report, {
   turns,
   columns,
 });
-// All existing arrival contracts stay mandatory. Score the independent
-// column trials separately while tracking their unfinished orders.
+// Every file must arrive. Keep short reversals visible separately.
 if (
   gates.clean !== gates.tested ||
-  columns.invalid ||
-  columns.overlaps ||
-  columns.checkpoints.matched !== columns.checkpoints.tested ||
-  [stress, turns].some(
+  [stress, turns, columns].some(
     (row) =>
       row.stalled ||
       row.invalid ||

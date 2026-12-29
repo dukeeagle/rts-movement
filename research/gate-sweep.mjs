@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { parseCrossings, prepareCrossing, atSlot } from "./gate-course.mjs";
+import { columnSample, sampleFor } from "./column-samples.mjs";
 
 const cohortSize = 1256;
 const sha256 =
@@ -29,11 +30,13 @@ const columns = {
   first: 50001,
 };
 
-function layouts({ file, first, cohortSize, sha256 }) {
-  const csv = readFileSync(new URL(file, import.meta.url), "utf8").replaceAll(
-    "\r\n",
-    "\n",
-  );
+function layouts({ file, first, cohortSize, sha256, csv: generated }) {
+  const csv =
+    generated ??
+    readFileSync(new URL(file, import.meta.url), "utf8").replaceAll(
+      "\r\n",
+      "\n",
+    );
   const rows = parseCrossings(csv, first);
   if (
     rows.length !== cohortSize ||
@@ -269,7 +272,13 @@ const counts = () => ({
 export const gateSweep = (options) => sweep(standard, options);
 export const gateStress = (options) => sweep(stress, options);
 export const gateTurns = (options) => sweep(turns, options);
-export const gateColumns = (options) => sweep(columns, options);
+export function gateColumns(options = {}) {
+  const sample = options.sample ?? sampleFor(options.case ?? columns.first);
+  if (sample === 0) return sweep(columns, options);
+  const batch = columnSample(sample);
+  const sha256 = createHash("sha256").update(batch.csv).digest("hex");
+  return sweep({ ...batch, sha256 }, options);
+}
 
 function sweep(cohort, { case: only, ticks, facing = false } = {}) {
   const { first, cohortSize, sha256 } = cohort;
@@ -283,11 +292,12 @@ function sweep(cohort, { case: only, ticks, facing = false } = {}) {
     throw Error("Ticks must be a positive integer");
   const report = {
     version: 1,
+    ...(cohort.sample && { sample: cohort.sample }),
     cohortSize,
     sha256,
     tickLimit: ticks ?? null,
     ...counts(),
-    ...(cohort === columns ? { actors: 0, mixed: 0 } : {}),
+    ...(cohort === columns || cohort.sample ? { actors: 0, mixed: 0 } : {}),
     ...(cohort !== standard
       ? {
           byKind: {},
@@ -312,7 +322,7 @@ function sweep(cohort, { case: only, ticks, facing = false } = {}) {
   const arrivals = [];
   for (const layout of layouts(cohort)) {
     if (only && only !== layout.case) continue;
-    if (cohort === columns) {
+    if (cohort === columns || cohort.sample) {
       report.actors += layout.n + layout.otherN;
       report.mixed += layout.mixed;
     }
@@ -371,6 +381,7 @@ if (import.meta.main) {
       stress: { type: "boolean" },
       turns: { type: "boolean" },
       columns: { type: "boolean" },
+      sample: { type: "string" },
       facing: { type: "boolean" },
       case: { type: "string" },
       ticks: { type: "string" },
@@ -380,7 +391,13 @@ if (import.meta.main) {
   const requested = Object.keys(batches).filter((key) => values[key]);
   if (requested.length > 1) throw Error("Choose only one crossing set");
   const run = batches[requested[0]] ?? gateSweep;
+  if (
+    values.sample !== undefined &&
+    (!values.columns || !/^\d+$/.test(values.sample))
+  )
+    throw Error("Use --columns --sample=N with a nonnegative sample number");
   const report = run({
+    sample: values.sample === undefined ? undefined : Number(values.sample),
     facing: values.facing,
     case: values.case === undefined ? undefined : Number(values.case),
     ticks: values.ticks === undefined ? undefined : Number(values.ticks),

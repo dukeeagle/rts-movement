@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { build } from "esbuild";
+import { fileURLToPath } from "node:url";
+import { prepareCrossing } from "./research/gate-course.mjs";
 import { chromium } from "playwright";
 import { gateSweep, gateStress, gateTurns, gateColumns } from "./research/gate-sweep.mjs";
 import { spawn } from "./demo/rooms.js";
@@ -392,6 +395,18 @@ const trials = [
     },
   ],
   [
+    "crossingLockstep",
+    "Routing",
+    "Compare positions, headings and pending orders with Bun on every tick",
+    async ({ page }) => {
+      const ticks = await compareCrossings(
+        page.context().browser(),
+        [50168, 54504],
+      );
+      return `${ticks} ticks matched through both squads' last arrivals.`;
+    },
+  ],
+  [
     "crossingReplay",
     "Routing",
     "Follow a trapped rider, rewind to the same pose and watch both squads finish",
@@ -405,7 +420,7 @@ const trials = [
         .newPage({ viewport: desktop });
       viewer.setDefaultTimeout(15000);
       try {
-        for (const [id, unit, tick] of [
+        const examples = [
           [40051, 37, 944],
           [40002, 42, 899],
           [40008, 33, 805],
@@ -427,8 +442,18 @@ const trials = [
           [1255, 3, 149],
           [40033, 3, 146],
           [50001, 1, 120],
-        ]) {
-          const sweep = id < 30000 ? gateSweep : id < 40000 ? gateStress : id < 50000 ? gateTurns : gateColumns;
+          [50168, 3, 824],
+          [54504, 17, 675],
+        ];
+        for (const [id, unit, tick] of examples) {
+          const sweep =
+            id < 30000
+              ? gateSweep
+              : id < 40000
+                ? gateStress
+                : id < 50000
+                  ? gateTurns
+                  : gateColumns;
           const { replay, facing } = sweep({ case: id, facing: true });
           if ([40024, 30095, 30125, 303, 1255, 40033].includes(id))
             assert.equal(facing.windows, 0, "Repeated turns during a detour " + id);
@@ -471,7 +496,7 @@ const trials = [
             "Seeking back changed the displayed pose",
           );
         }
-        return "Twelve crossings. Arrival ticks matched the CLI and marked frames reproduced pixel for pixel. All four blocked approaches finished without reversing.";
+        return `All ${examples.length} crossings matched the CLI arrival ticks. Seeking back reproduced each marked frame pixel for pixel.`;
       } finally {
         await viewer.close();
       }
@@ -522,5 +547,66 @@ export async function browserChecks(check) {
     }
   } finally {
     await browser.close();
+  }
+}
+
+// Run the same movement source in an isolated blank page. Compare serialized
+// units directly in short batches so the first divergent tick stays visible
+// without storing a full trace or exposing a debug API on the game page.
+export async function compareCrossings(browser, cases) {
+  const entry = new URL("./research/gate-course.mjs", import.meta.url);
+  const bundle = await build({
+    entryPoints: [fileURLToPath(entry)],
+    bundle: true,
+    write: false,
+    format: "iife",
+    globalName: "course",
+    target: "es2022",
+  });
+  let ticks = 0;
+  const page = await browser.newPage();
+  try {
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    for (const id of cases) {
+      const { replay } = gateColumns({ case: id });
+      const { units, field } = prepareCrossing(replay);
+      await page.evaluate((layout) => {
+        globalThis.crossing = course.prepareCrossing(layout);
+      }, replay);
+      for (let start = 0; start <= replay.tick; start += 32) {
+        const count = Math.min(32, replay.tick + 1 - start);
+        const actual = await page.evaluate(
+          ({ start, count }) => {
+            const { units, field } = crossing;
+            return Array.from({ length: count }, (_, offset) => {
+              if (start + offset) field.step(units, 1 / 60, true);
+              return JSON.stringify(units);
+            });
+          },
+          { start, count },
+        );
+        for (const [offset, state] of actual.entries()) {
+          const tick = start + offset;
+          if (tick) field.step(units, 1 / 60, true);
+          if (state !== JSON.stringify(units)) {
+            const observed = JSON.parse(state);
+            const index = units.findIndex(
+              (u, i) => JSON.stringify(u) !== JSON.stringify(observed[i]),
+            );
+            throw Error(
+              `Crossing ${id} diverged at tick ${tick} for unit ${units[index].id}`,
+            );
+          }
+        }
+      }
+      assert(
+        units.every((u) => !u.path.length),
+        "Unfinished crossing " + id,
+      );
+      ticks += replay.tick;
+    }
+    return ticks;
+  } finally {
+    await page.close();
   }
 }

@@ -56,7 +56,9 @@ Run `bun research/gate-sweep.mjs --columns --facing` for 480 additional layouts.
 
 The 20,011 actors in this set have one to four orders each. Each order count has 120 layouts. Each side has 12 to 27 units in ranks of four to eight. On 114 layouts, alternating members move at three quarters of their side's speed. The CSV freezes the first sample, including every failure. The movement and heading checks use the same limits as the other sets. The first six cases in each block of 60 also resume a save at tick 120.
 
-The ledger counts unfinished layouts and individual actors separately. The full command lists arrivals and rapid turns as diagnostics. An overlap, invalid step or restore mismatch fails the build. The standalone sweep returns a nonzero exit code for any flag. A slow arrival can miss the time limit without being permanently stuck.
+For another 960 layouts, run `bun research/gate-sweep.mjs --columns --sample=4 --facing`. A positive sample number starts a separate random stream. For instance, sample 4 covers cases 54001 through 54960. Copy a case number into `--columns --case=54504 --facing` or open `Play.html?gate=54504&unit=17&tick=675`. Either command recovers the sample from the case number. Sample 0 always reads the frozen 480 rows. The ledger uses this frozen set so that adding samples cannot change its denominator.
+
+The ledger counts unfinished layouts and individual actors separately. The full parity run and the cross-repository dashboard reject unfinished paths, overlaps, invalid steps and restore mismatches. Both report rapid turns separately. The standalone sweep returns a nonzero exit code for any flag. A slow arrival can miss the time limit without being permanently stuck.
 
 ## Repeated turns
 
@@ -76,9 +78,9 @@ Cases 40008 and 40006 each used to leave two soldiers outside their assigned pos
 
 Open `Play.html?gate=40051&unit=37&tick=944` in the built movement demo. The dashboard links to the first flagged turn, reversal or last step of an unfinished unit. The viewer runs the current movement build using the same starting ranks, orders and time limit as the diagnostic. A saved report may describe an older build.
 
-- Use 1–1256 for standard gates, 30001–30180 for varied approaches 40001–40072 for queued turns or 50001–50480 for crowded crossings. Omit the unit for an overview.
+- Use 1–1256 for standard gates, 30001–30180 for varied approaches, 40001–40072 for queued turns or 50001–50480 for the first set of crowded crossings. The viewer also accepts generated cases such as 54504. Omit the unit for an overview.
 - Click a unit to follow it. Blue starts on the left, red on the right. Gold marks the rider or soldier in focus.
 - Step with ← and →. Hold Shift to move a second. The tick button returns to the marked moment. Playback runs from ⅛× through 16×.
-- Run `bun research/gate-sweep.mjs --turns --case=40051 --facing --json` for the underlying measurements. Use `--stress` instead of `--turns` for varied gates and neither option for standard gates. All three suites check repeated turns in the parity report.
+- Run `bun research/gate-sweep.mjs --turns --case=40051 --facing --json` for the underlying measurements. Use `--stress` instead of `--turns` for varied gates and neither option for standard gates. All four suites check repeated turns in the parity report.
 
 The viewer records poses at 60 ticks per second. It reuses them when you scrub, so changing speed or losing a display frame never advances physics by a larger step.
