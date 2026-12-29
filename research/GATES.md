@@ -21,7 +21,7 @@ Each side has `n` actors arranged `rank` across. `gap` is the opening, `width` t
 - Arrival requires every path to finish within half a radius of its assigned final slot. `stalled` means unfinished within the recorded budget, which ranges from 1,200 to 1,600 ticks. A longer replay can distinguish slow arrivals. Regions describe remaining positions relative to the two wall faces expanded by actor radius.
 - `reversals` counts cases with four sharp reversals in fewer than 30 ticks for one actor. Both steps must exceed a fifth of a full stride and the direction cosine must be below −0.85. Individual issue records count qualifying windows, which can overlap.
 - `overlaps` counts cases with more than 0.001 tiles of swept body overlap. `invalid` covers rejected orders, speed or wall violations, and consumed destinations missed by more than one stride.
-- A `clean` case arrives with no other flags. Flags can coincide. Mean and nearest-rank p95 ticks include all arrivals. The dashboard reports these counts separately. The full suite requires all 1,256 to finish without position reversals, overlap or invalid movement. Repeated facing changes are counted separately below. The extra 180 cases below also fail the suite on overlap, illegal moves, rejected orders or divergent saves. Their delay and reversal counts stay visible while the remaining cases are under study. The standalone sweep exits with status 1 on any enabled flag.
+- A `clean` case arrives with no other flags. Flags can coincide. Mean and nearest-rank p95 ticks include all arrivals. The dashboard reports these counts separately. The full suite requires all 1,256 to finish without position reversals, overlap or invalid movement. Repeated facing changes are counted separately below. The 180 varied cases and 72 queued cases also have to finish on time without overlaps, illegal moves, rejected orders or divergent saves. We still measure reversals in both sets. The standalone sweep exits with status 1 on any enabled flag.
 
 ## Asymmetric traffic
 
@@ -48,13 +48,19 @@ bun research/gate-sweep.mjs --turns --case=40003
 
 Cases 40001–40072 use a separate frozen set of approaches. Each side receives the crossing order and then two or three more destinations before the first tick. The two groups have 36 cases each. We vary the opening, initial ranks, speeds, stagger and handling order. Each run uses the same per-unit stride, overlap, gate progress and route checks as the varied crossings.
 
-Checkpoints cover cases 40001–40006 and 40061–40066. A run can resume exactly and still stall. The full parity run rejects invalid movement, overlaps and restore mismatches. The standalone command also returns a failure for reversals and unfinished routes. Keep the three suites separate because their difficulty and sampling differ.
+Checkpoints cover cases 40001–40006 and 40061–40066. A run can resume exactly and still stall. The full parity run rejects late arrivals, invalid movement, overlaps and restore mismatches. The standalone command also returns a failure for reversals. Keep the three suites separate because their difficulty and sampling differ.
 
 ## Repeated turns
 
 `bun research/gate-sweep.mjs --turns --facing --case=40064` reports abrupt turns on one leg of an order. It catches units that alternate headings even when separation cancels most of the requested movement. The check resets on a new leg. Four turns of at least 60 degrees in 30 ticks trigger a flag if each turn returns within 45 degrees of the previous starting angle and the unit ends within one body radius of its starting position.
 
 The report counts qualifying end ticks. Consecutive windows can overlap. `underThreshold` counts those where the last step was at most one fifth of a stride. `otherwiseClean` counts layouts where only the facing check flagged a problem. The dashboard subtracts those once from the movement total. Run with `--stress --facing` to inspect the other 180 layouts.
+
+In case 40032, five soldiers used to miss their last slots. Focus on unit 30 at tick 1402. A teammate stepping across its exit used to force the same detour to restart on every other tick. The teammate can now step aside while both units keep their final destinations. Case 40002 covers a similar shortcut with a parked soldier in the way.
+
+On longer turns a soldier can start right on top of a teammate’s destination. The first step may finish inside a single tick. The teammate must clear the next step too. Cases 40015 and 40063 exercise that exit. In case 30053 a shorter sidestep would land on the next bend and trap a second soldier.
+
+In case 40050, watch unit 33 at tick 1855. Two files are about to turn through its final slot. It steps outside the bend until they clear. In 40035 at tick 498, the crowd has already pushed unit 25 a full body past its lane marker. It heads for the exit if the way is clear. Explicit waypoints still have to be visited.
 
 ## Watch a crossing
 

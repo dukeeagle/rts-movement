@@ -85,12 +85,13 @@ writeReport(report, {
   stress,
   turns,
 });
-// Keep the known complete crossings green. The larger variations still
-// have unresolved delays. Physics or replay errors invalidate either set.
+// Every frozen crossing must finish. Keep counting reversals and facing
+// changes separately on the two sets that still have them.
 if (
   gates.clean !== gates.tested ||
   [stress, turns].some(
     (row) =>
+      row.stalled ||
       row.invalid ||
       row.overlaps ||
       row.checkpoints.matched !== row.checkpoints.tested,

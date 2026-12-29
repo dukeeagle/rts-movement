@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { gateTurns } from "./research/gate-sweep.mjs";
+import { gateStress, gateTurns } from "./research/gate-sweep.mjs";
 import { spawn } from "./demo/rooms.js";
 
 const roster = spawn(60);
@@ -397,7 +397,7 @@ const trials = [
     "Follow a trapped rider, rewind to the same pose and watch both squads finish",
     async ({ page }) => {
       // The first four crossings stranded soldiers outside their slots.
-      // On the last two, the approaching files kept changing direction.
+      // At four of the gates approaching files also kept turning back.
       // Compare the actual bundle with the checked-in movement implementation.
       const viewer = await page
         .context()
@@ -412,10 +412,16 @@ const trials = [
           [40006, 22, 770],
           [40011, 44, 1248],
           [40068, 26, 1355],
+          [40032, 30, 1402],
+          [40015, 31, 539],
+          [40063, 15, 1036],
+          [40050, 33, 1855],
+          [40035, 25, 498],
+          [30053, 38, 1100],
         ]) {
-          const { replay } = gateTurns({ case: id });
+          const { replay } = (id < 40000 ? gateStress : gateTurns)({ case: id });
           assert.equal(replay.missing, 0, "Unfinished crossing " + id);
-          if (id === 40011 || id === 40068)
+          if ([40002, 40011, 40032, 40068].includes(id))
             assert.equal(replay.reversals, 0, "Reversals at a covered slot " + id);
           const url = new URL("Play.html", import.meta.url);
           url.search = new URLSearchParams({ gate: id, unit, tick }).toString();
@@ -453,7 +459,7 @@ const trials = [
             "Seeking back changed the displayed pose",
           );
         }
-        return "Six crossings. Arrival ticks matched the CLI and marked frames reproduced pixel for pixel. Neither covered slot caused a reversal.";
+        return "Twelve crossings. Arrival ticks matched the CLI and marked frames reproduced pixel for pixel. All four blocked approaches finished without reversing.";
       } finally {
         await viewer.close();
       }

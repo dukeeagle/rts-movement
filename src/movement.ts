@@ -747,6 +747,48 @@ export class Field {
     }
     return [slot];
   }
+  // A full stride along a stationary neighbor may run into terrain.
+  // Intersect that tangent segment with the circle of reach. The near
+  // root gives a shorter slide that stops as soon as contact is possible.
+  tangentApproach(
+    a: Agent,
+    blocker: Agent,
+    target: Point,
+    reach: number,
+    stride: number,
+    neighbors: readonly Agent[],
+  ): Agent["path"] | undefined {
+    const diameter = this.radius * 2;
+    if (
+      stride <= 0 || blocker.path.length || reach < diameter ||
+      distance(a, blocker) > diameter || distance(a, target) <= reach ||
+      neighbors.some(
+        (n) => n !== a && n !== blocker && distance(a, n) < diameter + stride,
+      )
+    ) return;
+    const dx = blocker.y - a.y, dy = a.x - blocker.x;
+    const x = target.x - a.x, y = target.y - a.y;
+    if ((blocker.x - a.x) * x + (blocker.y - a.y) * y <= 0) return;
+    const radius = Math.max(diameter, reach - this.radius * 1e-4);
+    const along = dx * x + dy * y;
+    const outside = x * x + y * y - radius * radius;
+    const squared = dx * dx + dy * dy;
+    const disc = along * along - squared * outside;
+    if (!along || disc < 0) return;
+    const step = outside / (Math.abs(along) + Math.sqrt(disc));
+    const full = stride / Math.sqrt(squared);
+    if (step > full) return;
+    const at = (k: number): Waypoint => ({
+      x: a.x + dx * k * Math.sign(along),
+      y: a.y + dy * k * Math.sign(along),
+      pursuit: "direct",
+    });
+    if (this.valid(at(full))) return;
+    const slot = at(step);
+    if (!this.valid(slot) || !this.clearLine(slot, target)) return;
+    const path = this.route(a, slot);
+    if (path.length === 1) return path;
+  }
   // Close pursuit targets a reachable spot on the near side of the target.
   // A blocked approach can fan out to either flank without moving the front rank.
   approach(
@@ -809,24 +851,45 @@ export class Field {
       // the same detour back on the next tick and reverse the turn.
       if (
         goal === u.path.at(-1) &&
-        distance(start, incoming) < diameter &&
-        distance(goal, incoming) < 2 * diameter &&
         goal.destination.x === incoming.destination.x &&
-        goal.destination.y === incoming.destination.y &&
-        distance(start, u.path[0]) < this.radius
+        goal.destination.y === incoming.destination.y
       ) {
-        const scale = Math.min(1, start.budget / (distance(start, goal) || 1));
-        const step = {
-          x: start.x + (goal.x - start.x) * scale,
-          y: start.y + (goal.y - start.y) * scale,
-        };
-        // Preserve the bend only if the proposed shortcut would
-        // advance through its approach into a parked body.
-        if (
-          distance(step, u.path[0]) < distance(start, u.path[0]) &&
-          agents.some((a) => !a.path.length && distance(a, step) < diameter)
-        )
-          return;
+        const gap = distance(start, incoming);
+        const close =
+          gap < diameter &&
+          distance(goal, incoming) < 2 * diameter &&
+          distance(start, u.path[0]) < this.radius;
+        const passing =
+          gap >= diameter &&
+          distance(other, incoming) >= diameter &&
+          distance(start, goal) < 3 * diameter;
+        if (close || passing) {
+          const scale = Math.min(1, start.budget / (distance(start, goal) || 1));
+          const step = {
+            x: start.x + (goal.x - start.x) * scale,
+            y: start.y + (goal.y - start.y) * scale,
+          };
+          if (agents.some((a) => !a.path.length && distance(a, step) < diameter)) {
+            if (close) {
+              if (distance(step, u.path[0]) < distance(start, u.path[0]))
+                return;
+            } else {
+              // If two moving files pin us against a parked rank, the
+              // direct step will recreate the bend on the very next tick.
+              const ring = agents.filter(
+                (v) => v !== u && distance(v, start) < diameter + this.radius,
+              );
+              if (
+                ring.some(
+                  (v) =>
+                    v !== other && v.path.length && distance(v, start) < diameter,
+                ) &&
+                this.enclosedSlot(start, ring)
+              )
+                return;
+            }
+          }
+        }
       }
       // Release only the approach to this order. No later waypoint is
       // eligible, even if it also happens to be visible from this side.
@@ -1112,13 +1175,11 @@ export class Field {
         // Two neighbors can seal the last two openings together. Yield
         // before contact if a second file is on its final approach and
         // expected to close the other gap before the detour is complete.
-        if (
-          a.path.length === 1 ||
-          distance(a, u) > d + a.speed * dt ||
-          distance(u, seat) < d
-        )
+        if (a.path.length === 1) continue;
+        const entering = u.path.length === 1 && remaining < d;
+        if (!entering && (distance(a, u) > d + a.speed * dt || remaining < d))
           continue;
-        const closing = agents.some((p) => {
+        const closing = agents.find((p) => {
           if (p === u || p === a || !p.speed || p.path[0]?.waitTicks)
             return false;
           const next = p.path.at(-1);
@@ -1129,12 +1190,38 @@ export class Field {
             !next.contactPace &&
             !next.march &&
             distance(next, order) < 2 * d &&
+            (!entering ||
+              (p.path.length > 1 &&
+                distance(next, seat) >= d &&
+                distance(next, seat) < 2 * d &&
+                p.path.some((q) => distance(q, seat) < d))) &&
             p.path.find(endpoint) === next &&
             this.remainingLength(p) / p.speed < length / a.speed &&
             this.enclosedSlot(order, [...parked, seat, next])
           );
         });
         if (!closing) continue;
+        if (entering) {
+          // Both turns run through this last slot. Waiting here
+          // would block the file, so clear both bodies to the outside
+          // of the nearer turn. Only pause if the exit is open.
+          const other = closing.path.at(-1)!;
+          const scale = 2 * d / distance(seat, other);
+          const via = {
+            x: u.x + (seat.x - other.x) * scale,
+            y: u.y + (seat.y - other.y) * scale,
+          };
+          if (
+            !this.valid(via) ||
+            !this.visible(u, via) ||
+            !this.visible(via, seat) ||
+            agents.some((p) => p !== u && distance(p, via) < d)
+          )
+            continue;
+          seat.waitTicks = Math.ceil((length + 2 * d) / (a.speed * dt));
+          u.path.unshift(via);
+          return;
+        }
       }
       // Allow a body of clearance on either side of the turn.
       u.path[0].waitTicks = Math.ceil((length + 2 * d) / (a.speed * dt));
@@ -1188,11 +1275,22 @@ export class Field {
     order: Waypoint,
     agents: Agent[],
     dt: number,
-    newDetour: boolean,
+    start: Motion,
   ) {
     const d = 2 * this.radius;
     const center = order.destination;
     const bend = a.path[0];
+    const newDetour = start.goal === order;
+    const stalled = distance(start, a) < 1e-7;
+    const corner = newDetour && a.path.length > 2 && distance(a, order) < 2 * d;
+    if (
+      !stalled &&
+      !corner &&
+      (!newDetour ||
+        a.path.length !== 2 ||
+        distance(a, order) < distance(start, order))
+    )
+      return;
     if (
       !center ||
       order.pace ||
@@ -1226,16 +1324,41 @@ export class Field {
       )
         continue;
       const left = distance(b, seat);
-      if (!newDetour) {
+      if (!newDetour || left < d) {
         // Two neighbors can each cover the other's next step. Give the
         // one clearing the bend a body length to leave the occupied slot.
-        if (
-          left >= d ||
+        if (left >= d) continue;
+        if (corner) {
+          // A new turn can start on a teammate's slot. The first sample
+          // may be underfoot, so check the outgoing step as well before
+          // the arriving teammate seals that turn.
+          if (
+            distance(a, seat) >= this.radius ||
+            distance(a, b) > d + b.speed * dt ||
+            (distance(b, bend) >= d &&
+              (distance(a, bend) > start.budget || distance(b, a.path[1]) >= d))
+          )
+            continue;
+        } else if (
           distance(a, seat) >= d ||
           distance(a, b) > d + 1e-6 ||
           distance(b, bend) >= d
         )
           continue;
+        // Between two square clearances, a teammate covering our exit
+        // can force a direct path again on the next tick. Yield on the
+        // first blocked bend before this creates a cycle.
+        if (newDetour && !corner) {
+          if (a.path.length !== 2) continue;
+          let parked = 0;
+          for (const p of agents)
+            if (
+              !p.path.length &&
+              Math.max(Math.abs(a.x - p.x), Math.abs(a.y - p.y)) < d
+            )
+              parked++;
+          if (parked < 2) continue;
+        }
         // Freezing on contact can seal a wedge between two parked
         // neighbors. Where space allows, step away from the occupied
         // bend and touching bodies before yielding. The same collision
@@ -1253,9 +1376,11 @@ export class Field {
           }
           const span = length2D(x, y);
           if (span > 1e-6) {
-            const scale = this.radius / span;
+            const scale = (newDetour ? d : this.radius) / span;
             const via = { x: b.x + x * scale, y: b.y + y * scale };
             if (
+              (!corner ||
+                (distance(via, bend) >= d && distance(via, a.path[1]) >= d)) &&
               this.valid(via) &&
               this.visible(b, via) &&
               this.visible(via, seat) &&
@@ -1276,13 +1401,22 @@ export class Field {
           )
             break;
         }
-        seat.waitTicks = Math.ceil(d / (dt * a.speed));
+        // Leave just the turn clear. A longer detour may circle a whole
+        // rank, so let the neighbor return as soon as it steps aside.
+        if (corner) return;
+        // A new detour may immediately revert. Don't freeze a teammate
+        // in the opening if there is no safe sidestep.
+        if (newDetour && b.path.length === 1) continue;
+        // For a new route leave a body of clearance at either end
+        // of the turn, as in leaveOpening.
+        const delay = newDetour ? this.remainingLength(a) + 2 * d : d;
+        seat.waitTicks = Math.ceil(delay / (dt * a.speed));
         return;
       }
       // A newly planned detour can pass through the last opening into
       // a crowded rank. Defer an incoming neighbor whose slot it crosses
       // until the detouring actor is expected to reach its own slot.
-      if (left < d || !a.path.some((p) => distance(p, seat) < d)) continue;
+      if (!stalled || !a.path.some((p) => distance(p, seat) < d)) continue;
       const parked = agents.filter(
         (u) => !u.path.length && distance(u, order) < 2 * d,
       );
@@ -2057,7 +2191,8 @@ export class Field {
   // Keep the outgoing leg when the miss is chiefly sideways and clear.
   private enteredLane(a: Agent, s: Motion) {
     const entry = s.goal,
-      exit = a.path[0];
+      pending = entry === a.path[0],
+      exit = a.path[pending ? 1 : 0];
     if (
       !entry?.pace ||
       !exit?.pace ||
@@ -2073,9 +2208,22 @@ export class Field {
     const x = a.x - entry.x,
       y = a.y - entry.y;
     const along = x * dx + y * dy;
-    return (
-      along >= 0 && Math.abs(x * dy - y * dx) > along && this.visible(a, exit)
-    );
+    const side = Math.abs(x * dy - y * dx);
+    if (pending) {
+      // A file can push a rider right past the marker. Only continue
+      // once a whole body inside the assigned lane, never from the
+      // adjacent file or the far side of a post.
+      const span = length2D(dx, dy);
+      return (
+        s.budget > 0 &&
+        !!entry.laneHalfWidth &&
+        span > 0 &&
+        along >= 2 * this.radius * span &&
+        side <= entry.laneHalfWidth * span &&
+        this.visible(a, exit)
+      );
+    }
+    return along >= 0 && side > along && this.visible(a, exit);
   }
 
   // A push at a wall can leave the next bend hidden. Repair just that
@@ -2633,9 +2781,11 @@ export class Field {
             this.clearEntry(a, s.budget, agents);
         } else if (s.goal && s.goal === a.path[0] && !s.goal.destination) {
           const moved = distance(s, a);
+          if (!rule && s.goal.laneHalfWidth && this.enteredLane(a, s))
+            a.path.shift();
           // The last two body widths allow very little room to turn. A
           // crowded approach can creep in place without fully stopping.
-          if (
+          else if (
             moved < 1e-6 ||
             (moved < s.budget * 0.1 &&
               (s.goal.laneHalfWidth ||
@@ -2676,10 +2826,9 @@ export class Field {
           s.goal &&
           s.order?.destination &&
           a.path.length > 1 &&
-          a.path.at(-1) === s.order &&
-          distance(s, a) < 1e-7
+          a.path.at(-1) === s.order
         )
-          this.keepTurnOpen(a, s.order, agents, dt, s.goal === s.order);
+          this.keepTurnOpen(a, s.order, agents, dt, s);
         if (
           !rule &&
           s.goal &&

@@ -380,12 +380,36 @@ export function movementChecks(api, check) {
       return "Eight geometries at the same unit radius";
     },
   );
+  // A shove past a lane marker can turn the whole file back (40035).
+  // A paused rider or a rider in the adjacent file must keep the marker.
+  function passedEntry() {
+    const field = new Field(12, 12, []);
+    for (const [step, side, ahead, passed] of [
+      [1 / 60, 0.15, 0.75, true],
+      [0, 0.15, 0.75, false],
+      [1 / 60, 0.55, 0.75, false],
+      [1 / 60, 0.15, 0.4, false],
+    ]) {
+      const entry = { x: 2, y: 1, pace: 2, laneHalfWidth: 0.32 };
+      const exit = { x: -1, y: 1, pace: 3 };
+      const order = { x: -5, y: 1, contactPace: 2, destination: { x: -5, y: 1 } };
+      const rider = {
+        id: 1, x: 2 - ahead, y: 1 - side, speed: 3, heading: 0,
+        type: "knight", path: [entry, exit, order],
+      };
+      field.step([rider], step, true);
+      assert.equal(rider.path[0], passed ? exit : entry);
+      assert.equal(rider.path.at(-1), order);
+    }
+    return "Four pushed or paused riders kept their destinations";
+  }
   check(
     "opposing",
     "Routing",
     "Measure opposing traffic through gates from 1.5 to 2.5 tiles",
     () =>
       [
+        passedEntry(),
         traffic(4, 1.5),
         traffic(5, 1.5),
         traffic(6, 1.5),
@@ -930,6 +954,23 @@ export function movementChecks(api, check) {
       // The wall can block either the approach or the line to the target.
       assert.equal(f.straightApproach(a, target, 1, ranks), undefined);
       assert.equal(f.straightApproach(a, target, 3, ranks), undefined);
+
+      // A full tangent stride clips the wall, a shorter one reaches the target.
+      const corner = new Field(4, 4, [{ x: -0.1, y: 0.393, w: 0.3, h: 0.2 }]);
+      const unit = { id: 1, x: 0, y: 0, path: [] };
+      const ally = { id: 2, x: 0.5, y: 0, path: [] };
+      const goal = { x: 0.8, y: 0.45 };
+      const slide = (stride, others = []) =>
+        corner.tangentApproach(unit, ally, goal, 0.9, stride, [unit, ally, ...others]);
+      assert(!corner.valid({ x: 0, y: 0.05 }));
+      const [step] = slide(0.05);
+      assert(step.y > 0 && step.y < 0.05 && corner.valid(step));
+      assert(Math.hypot(step.x - goal.x, step.y - goal.y) <= 0.9);
+      assert(Math.hypot(step.x - ally.x, step.y - ally.y) >= 0.5);
+      assert.equal(slide(0.03), undefined);
+      assert.equal(slide(0.05, [{ x: -0.51, y: 0, path: [] }]), undefined);
+      ally.path.push({ x: 1, y: 1 });
+      assert.equal(slide(0.05), undefined);
     },
   );
   check(
