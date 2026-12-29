@@ -21,7 +21,7 @@ Each side has `n` actors arranged `rank` across. `gap` is the opening, `width` t
 - Arrival requires every path to finish within half a radius of its assigned final slot. `stalled` means unfinished within the recorded budget, which ranges from 1,200 to 1,600 ticks. A longer replay can distinguish slow arrivals. Regions describe remaining positions relative to the two wall faces expanded by actor radius.
 - `reversals` counts cases with four sharp reversals in fewer than 30 ticks for one actor. Both steps must exceed a fifth of a full stride and the direction cosine must be below −0.85. Individual issue records count qualifying windows, which can overlap.
 - `overlaps` counts cases with more than 0.001 tiles of swept body overlap. `invalid` covers rejected orders, speed or wall violations, and consumed destinations missed by more than one stride.
-- A `clean` case arrives with no other flags. Flags can coincide. Mean and nearest-rank p95 ticks include all arrivals. The dashboard reports these counts separately. The full suite requires all 1,256 to finish without position reversals, overlap or invalid movement. Repeated facing changes are counted separately below. The 180 varied cases and 72 queued cases also have to finish on time without overlaps, illegal moves, rejected orders or divergent saves. We still measure reversals in both sets. The standalone sweep exits with status 1 on any enabled flag.
+- A `clean` case arrives with no other flags. Flags can coincide. Mean and nearest-rank p95 ticks include all arrivals. The dashboard reports these counts separately. The parity run checks all 1,988 fixed layouts across the four suites. It requires on-time arrivals, no reversals, no overlaps, valid movement and no repeated turns. Every tested save must resume exactly. A standalone sweep exits with status 1 on any enabled flag. Pass `--facing` to include the repeated-turn check.
 
 ## Asymmetric traffic
 
@@ -48,7 +48,7 @@ bun research/gate-sweep.mjs --turns --case=40003
 
 Cases 40001–40072 use a separate frozen set of approaches. Each side receives the crossing order and then two or three more destinations before the first tick. The two groups have 36 cases each. We vary the opening, initial ranks, speeds, stagger and handling order. Each run uses the same per-unit stride, overlap, gate progress and route checks as the varied crossings.
 
-Checkpoints cover cases 40001–40006 and 40061–40066. A run can resume exactly and still stall. The full parity run rejects late arrivals, invalid movement, overlaps and restore mismatches. The standalone command also returns a failure for reversals. Keep the three suites separate because their difficulty and sampling differ.
+Checkpoints cover cases 40001–40006 and 40061–40066. A run can resume exactly and still stall. Both parity and the standalone command reject reversals. Keep the four suites separate because their difficulty and sampling differ.
 
 ## Crowded crossings
 
@@ -85,6 +85,6 @@ Open `Play.html?gate=40051&unit=37&tick=944` in the built movement demo. The das
 - Use 1–1256 for standard gates, 30001–30180 for varied approaches, 40001–40072 for queued turns or 50001–50480 for the first set of crowded crossings. The viewer also accepts generated cases such as 54504. Omit the unit for an overview.
 - Click a unit to follow it. Blue starts on the left, red on the right. Gold marks the rider or soldier in focus.
 - Step with ← and →. Hold Shift to move a second. The tick button returns to the marked moment. Playback runs from ⅛× through 16×.
-- Run `bun research/gate-sweep.mjs --turns --case=40051 --facing --json` for the underlying measurements. Use `--stress` instead of `--turns` for varied gates and neither option for standard gates. All four suites check repeated turns in the parity report.
+- Run `bun research/gate-sweep.mjs --turns --case=40051 --facing --json` for the underlying measurements. Use `--stress` for varied gates, `--columns` for crowded ranks, or omit the suite option for standard gates. All four suites check repeated turns in the parity report.
 
 The viewer records poses at 60 ticks per second. It reuses them when you scrub, so changing speed or losing a display frame never advances physics by a larger step.

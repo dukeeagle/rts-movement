@@ -8,6 +8,23 @@ Open [Play.html](../Play.html) in a desktop browser with WebGL 2. Everything run
 | Chokepoint | Ctrl+comma selects all 120. Send them through the gate. Try switching between block, line and split en route, then return to block to fit the pad. |
 | Split forces | Double-click a swordsman, send the 100 swordsmen to A, then double-click a knight and send the remaining 100 to B. |
 
+## Replay a crossing
+
+Open [case 50005](https://rts-movement.pages.dev/?gate=50005) to watch 22 units meet 23 coming the other way. For an offline replay, open the downloaded file and append `?gate=50005` in the address bar. Remove the query to return to the training rooms.
+
+1. Click a blue or red unit to follow it in gold. Choose **Show all** to see which ranks are waiting for space.
+2. Press Space to play or pause. Drag the timeline or step with ← and →. Shift steps one second, or 60 ticks. Changing playback speed leaves the simulation step fixed.
+3. Share a precise moment by adding the unit ID and tick to the address. For example, [case 40051 at tick 944](https://rts-movement.pages.dev/?gate=40051&unit=37&tick=944) starts on unit 37. The marked tick button returns to that moment.
+
+| Crossing | Case IDs | Command option |
+| --- | --- | --- |
+| Standard gate | 1–1256 | Omit the suite option |
+| Varied approaches | 30001–30180 | `--stress` |
+| Queued turns | 40001–40072 | `--turns` |
+| Crowded ranks | 50001–50480 | `--columns` |
+
+Run `bun research/gate-sweep.mjs --turns --case=40051 --facing --json` to inspect the same layout from source. The viewer simulates each case with its bundled movement code. Rebuild with `bun run build` before comparing an edited solver to the browser. See [crossing measurements](../research/GATES.md) for generated samples and how to interpret a missed deadline.
+
 ## Keyboard
 
 ![Keyboard settings in the training yard](keyboard.png)
@@ -40,14 +57,29 @@ The TypeScript package has no runtime dependencies. The demo bundles Three.js, w
 - `bindControls` adapts pointer, wheel and key events. Supply a screen-space picker, call tick with seconds, then dispose when unmounting.
 - `Field` is an optional movement model. It assigns slots, plans routes via visible obstacle corners, and applies soft separation. Call step at 60 Hz. Its axes can be rotated independently from the camera. See demo/arena.js for the inverse pair tile and ground.
 - Give each selectable unit a `selectionBounds` with `halfWidth` and `height` in CSS pixels at zoom 1. Draw the sets returned by `selectionView` while dragging. It uses the same bounds as release.
-- For the demo controls, use [bindSquad](../ui/controls.js) with the [key editor](../ui/keys.js). The host supplies scenario actions and translates orders into simulation commands. Both the [minimap](../ui/minimap.js) and [route overlay](../ui/routes.js) accept the host’s camera projection. Keep the `destination` on path endpoints when saving a game so the overlay can distinguish orders from turns.
+- For the demo controls, use [bindSquad](../ui/controls.js) with the [key editor](../ui/keys.js). The host supplies scenario actions and translates orders into simulation commands. Both the [minimap](../ui/minimap.js) and [route overlay](../ui/routes.js) accept the host’s camera projection. Save each complete path, including the `destination` on order endpoints, wait counters and pacing. Reconstructing paths from coordinates alone loses the distinction between orders and bends and can change how a crowd resumes.
 - `demo/play.js` owns the room, order handling, picker and frame loop. `demo/rooms.js` defines the obstacles, spawns and objectives.
 
 Run `bun install`, `bun run build` and `bun run check`. The build emits ESM and declarations in dist, and refreshes Play.html. The checks exercise the three room solutions, movement boundaries, reverse selection and queued orders.
 
+## Pacing and terrain
+
+By default, `field.order(units, at, form)` replaces each unit’s route. Pass `true` as the fourth argument to append an order. The fifth argument requests a common arrival time, even when the units have equal speeds and different distances to cover. For example, `field.order(units, at, "block", false, true)` replaces the route and paces the group. Traffic can still delay individual units.
+
+To change how far a unit moves during a tick, assign a `Travel` callback to `field.travel`. The budget measures the distance available at the current leg’s pace. Return the distance covered and its cost. Spend the full budget unless the unit reaches the end of the leg. This example halves movement speed across the field.
+
+```ts
+field.travel = (_from, _to, length, budget) => {
+  const cost = Math.min(length * 2, budget)
+  return { distance: cost / 2, cost }
+}
+```
+
+The field can spend leftover time on the next leg. Restore the callback when loading a saved game because JSON only retains data.
+
 ## Calibration
 
-This is an original practice sandbox. The inherited 96×48 projection and common group bindings are starting points. The room zoom, movement speeds, axis-aligned formations, hit radii, input timing and camera speed are design choices. In a crowded passage agents can overlap. The solver targets a few hundred units and rectangular obstacles. There is no combat or economy in the demo. Retail parity is unverified.
+This is an original practice sandbox. The inherited 96×48 projection and common group bindings are starting points. The room zoom, movement speeds, axis-aligned formations, hit radii, input timing and camera speed are design choices. The three training rooms use soft separation, so units can overlap in a crowd. Crossing replays use contact checks. For a fixed departure plan across multiple groups, see [scheduleMarch](../README.md#schedule-a-crowded-gate). The solver targets a few hundred units and rectangular obstacles. There is no combat or economy in the demo. Retail parity is unverified.
 
 The [pipeline](../research/PIPELINE.md) describes how to score a change. The [playtest sheet](../research/PLAYTEST.md) separates subjective impressions from observable selection and movement errors. Proposed studies have not been run.
 

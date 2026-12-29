@@ -23,6 +23,12 @@ Drag a box around the squad. Units turn gold as the box reaches them and green w
 
 Open **Controls → View** to adjust arrow and edge speed or widen the edge zone. Use **Keyboard** to remap the keys. The demo includes 107 shortcuts checked against the Definitive Edition defaults.
 
+## Watch a crowded crossing
+
+[Follow unit 37 through a queued turn](https://rts-movement.pages.dev/?gate=40051&unit=37&tick=944) or [watch 45 units cross in opposite directions](https://rts-movement.pages.dev/?gate=50005). Click a unit to follow it. Press **Space** to play or pause and **←** or **→** to step one simulation tick. Hold **Shift** to step a second.
+
+The same replays work offline. Append `?gate=50005` to the open file’s address. The [replay guide](docs/guide.md#replay-a-crossing) explains how to inspect a specific unit and reproduce a crossing from the command line.
+
 ## Move a squad
 
 From this checkout, run `bun install`. Save this as `march.ts` and run `bun march.ts`.
@@ -39,6 +45,8 @@ field.order(squad, { x: 6, y: 0 }, "line")
 for (let i = 0; i < 180; i++) field.step(squad, 1 / 60)
 console.log(squad)
 ```
+
+To queue another destination, call `field.order(squad, { x: 6, y: 5 }, "line", true)` before stepping. Keep the full path when saving a game. Its endpoints identify player orders, and intermediate steps carry movement state.
 
 For close combat, use `field.approach(unit, target, reach, neighbors)` to find a route to a free spot around a target. Assign the returned path to the unit and call `field.step(squad, 1 / 60, true)`. The last argument keeps resting units in place and lets moving units slide past one another within their speed budget.
 
@@ -73,7 +81,9 @@ To replace a march, submit its groups again from their current positions. A stop
 
 Install Chromium with `bunx playwright install chromium`. Run `bun run parity` to exercise the TypeScript sources and the offline [Play.html](Play.html) in a fresh browser profile. Rebuild the page with `bun run build` after changing its sources. The command writes `output/parity.json` or the path in `RTS_REPORT`. A failed check or unavailable browser leaves the report available and exits with a nonzero status.
 
-The browser checks use mouse, keyboard and emulated touch input. They check visible highlight colors, individual minimap markers, selected and idle counts, viewport changes and goal completion. The wheel comparison also sends line and page events to the canvas. [Hardware measurements](research/PIPELINE.md) and [player trials](research/PLAYTEST.md) remain open.
+The report covers 1,988 fixed crossing layouts across four suites, plus selected generated cases and a formation sweep. To inspect one crowded crossing without running the full report, use `bun research/gate-sweep.mjs --columns --case=50005 --facing`. See [crossing measurements](research/GATES.md) for the arrival, overlap and turning criteria.
+
+The browser checks use mouse, keyboard and emulated touch input. They check visible highlight colors, individual minimap markers, selected and idle counts, viewport changes and goal completion. The wheel comparison also sends line and page events to the canvas. Use the [paint timing probe](research/PAINT.md) to measure when selection and orders become visible. The [measurement plan](research/PIPELINE.md) and [player trials](research/PLAYTEST.md) cover broader comparisons.
 
 To compare shortcut defaults separately, run `RTS_KEYS_REPORT=output/keys.json bun verify-keys.mjs < /path/to/hotkeys.json`. Only counts go into the shortcut report.
 
