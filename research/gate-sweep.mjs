@@ -9,11 +9,19 @@ const cohortSize = 1256;
 const sha256 =
   "73fd7eac21f9790f42741c17b420b1b6258b1b22f85f251509a8785b81ed9267";
 
-function layouts() {
-  const csv = readFileSync(
-    new URL("./gate-layouts.csv", import.meta.url),
-    "utf8",
-  ).replaceAll("\r\n", "\n");
+const standard = { file: "gate-layouts.csv", cohortSize, sha256, first: 1 };
+const stress = {
+  file: "gate-stress.csv",
+  cohortSize: 180,
+  sha256: "a3b883757decf26465e5e43bfc139e50ad4f753e9bec8fb18d027a01c2b3e80d",
+  first: 30001,
+};
+
+function layouts({ file, first, cohortSize, sha256 }) {
+  const csv = readFileSync(new URL(file, import.meta.url), "utf8").replaceAll(
+    "\r\n",
+    "\n",
+  );
   const [header, ...rows] = csv.trimEnd().split("\n");
   if (
     rows.length !== cohortSize ||
@@ -22,34 +30,76 @@ function layouts() {
     throw Error("Gate layout cohort changed");
   const keys = header.split(",");
   return rows.map((row, index) => {
-    const values = row.split(",").map(Number);
-    if (values[0] !== index + 1) throw Error("Gate case out of sequence");
-    return Object.fromEntries(keys.map((key, i) => [key, values[i]]));
+    const values = row
+      .split(",")
+      .map((v, i) => (keys[i] === "kind" ? v : Number(v)));
+    if (values[0] !== index + first) throw Error("Gate case out of sequence");
+    const item = Object.fromEntries(keys.map((key, i) => [key, values[i]]));
+    if (item.kind) {
+      item.seed = item.case;
+      item.jitter = 0.06;
+      const run =
+        Math.max(item.start, item.otherStart) +
+        item.target +
+        12 +
+        7 * item.queue;
+      item.budget = Math.max(
+        850,
+        Math.ceil((run * 90) / Math.min(item.speed, item.returnSpeed)),
+      );
+    }
+    return item;
   });
 }
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
-function simulate(layout, budget) {
-  const { n, rank, gap, width, shift, spacing, jitter, speed, returnSpeed } =
-    layout;
+function simulate(layout, budget, checks) {
+  const {
+    n,
+    otherN = n,
+    rank,
+    otherRank = rank,
+    gap,
+    width,
+    shift,
+    stagger = 0,
+    spacing,
+    otherSpacing = spacing,
+    jitter,
+    speed,
+    returnSpeed,
+    start = 5,
+    otherStart = 5,
+    y = 0,
+    target = 5,
+    mixed,
+  } = layout;
+  const depth = layout.kind ? 10 : 6;
   const walls = [-1, 1].map((side) => ({
-    x: shift,
-    y: side * (6 + gap / 4),
+    x: shift + side * stagger,
+    y: side * (depth + gap / 4),
     w: width,
-    h: 12 - gap / 2,
+    h: 2 * depth - gap / 2,
   }));
-  const field = new Field(14, 14, walls);
-  const units = spawn(2 * n);
+  const size = layout.kind ? 20 : 14;
+  const makeField = () => new Field(size, size, walls);
+  const field = makeField();
+  const units = spawn(n + otherN);
   let rng = layout.seed;
   for (const [i, u] of units.entries()) {
     const side = i < n ? -1 : 1;
+    const index = i < n ? i : i - n;
+    const across = i < n ? rank : otherRank;
+    const pitch = i < n ? spacing : otherSpacing;
     rng = (Math.imul(1664525, rng) + 1013904223) >>> 0;
     const offset = (rng / 2 ** 32 - 0.5) * jitter;
-    u.x = side * (5 + Math.floor((i % n) / rank) * 0.75);
-    u.y = side * ((((i % n) % rank) - (rank - 1) / 2) * spacing + offset);
+    u.x =
+      side * ((i < n ? start : otherStart) + Math.floor(index / across) * 0.75);
+    u.y = side * (((index % across) - (across - 1) / 2) * pitch + offset);
+    if (layout.kind) u.y += i < n ? y : -y;
     u.heading = 0;
-    u.speed = i < n ? speed : returnSpeed;
+    u.speed = (i < n ? speed : returnSpeed) * (mixed && index % 2 ? 0.75 : 1);
   }
   const result = {
     ...layout,
@@ -62,11 +112,23 @@ function simulate(layout, budget) {
     invalid: null,
   };
   const groups = [units.slice(0, n), units.slice(n)];
-  for (const queued of layout.queue ? [false, true] : [false]) {
+  const goals = layout.kind
+    ? [
+        [target, 0],
+        [9, -2.4],
+        [12, 2.2],
+        [8, 6.6],
+      ]
+    : [
+        [target, 0],
+        [7, 2],
+      ];
+  for (let leg = 0; leg <= layout.queue; leg++) {
+    const [x, y] = goals[leg];
     for (const [i, group] of groups.entries()) {
       const sign = i ? -1 : 1;
-      const at = queued ? { x: sign * 7, y: sign * 2 } : { x: sign * 5, y: 0 };
-      if (!field.order(group, at, "split", queued)) {
+      const at = { x: x * sign, y: leg || layout.kind ? y * sign : 0 };
+      if (!field.order(group, at, "split", leg > 0)) {
         result.invalid = { tick: 0, reason: "order rejected" };
         const remaining = units.map(({ id, x, y, path }) => ({
           id,
@@ -89,11 +151,39 @@ function simulate(layout, budget) {
     dx: 0,
     dy: 0,
   }));
+  const edge = width / 2 + Math.abs(stagger) + field.radius;
+  const progress = (u) => (u.x - shift) * (u.id <= n ? 1 : -1);
+  const region = (u) =>
+    progress(u) < -edge ? "approach" : progress(u) > edge ? "exit" : "gate";
+  const leg = (rec) => layout.queue + 2 - Math.max(1, rec.orders.length);
+  let copy, restoredField;
   let min2 = Infinity;
   for (let tick = 1; tick <= budget; tick++) {
     const before = units.map(({ x, y }) => ({ x, y }));
     field.step(units, 1 / 60, true);
     result.tick = tick;
+    // Three batches of six consecutive IDs cover every stress family.
+    // Compare each frame, including pending turns, waits and assigned slots.
+    if (checks && (layout.case - stress.first) % 60 < 6 && tick >= 120) {
+      const state = JSON.stringify(units);
+      if (tick === 120) {
+        copy = JSON.parse(state);
+        restoredField = makeField();
+      } else if (copy) {
+        if (tick === 121) {
+          checks.tested++;
+          checks.matched++;
+        }
+        restoredField.step(copy, 1 / 60, true);
+        checks.frames++;
+        if (JSON.stringify(copy) !== state) {
+          checks.matched--;
+          checks.firstMismatch ??= { case: layout.case, tick };
+          result.invalid ??= { tick, reason: "checkpoint divergence" };
+          copy = undefined;
+        }
+      }
+    }
     for (let i = 0; i < units.length; i++) {
       const u = units[i],
         start = before[i],
@@ -102,6 +192,12 @@ function simulate(layout, budget) {
         dy = u.y - start.y;
       const travel = Math.hypot(dx, dy);
       const stride = u.speed / 60;
+      if (checks) {
+        rec.leg = leg(rec);
+        if (travel > 1e-7) rec.lastMove = tick;
+        if (progress(u) > edge) rec.crossed ??= tick;
+        if (!u.path.length) rec.finished ??= tick;
+      }
       if (!field.valid(u) || !field.clearLine(start, u))
         result.invalid ??= { tick, id: u.id, reason: "wall or boundary" };
       if (travel > stride + 1e-7)
@@ -119,7 +215,9 @@ function simulate(layout, budget) {
         rec.turns.push(tick);
         if (rec.turns.length >= 4 && tick - rec.turns.at(-4) < 30) {
           result.reversals++;
-          result.firstReversal ??= { tick, id: u.id };
+          result.firstReversal ??= checks
+            ? { tick, id: u.id, leg: rec.leg, region: region(u) }
+            : { tick, id: u.id };
         }
       }
       rec.dx = dx;
@@ -150,18 +248,28 @@ function simulate(layout, budget) {
   for (const [i, u] of units.entries()) {
     const toSlot = distance(u, traces[i].slot);
     if (!u.path.length && toSlot <= field.radius / 2) continue;
-    const progress = (u.x - shift) * (u.id <= n ? 1 : -1);
-    const edge = width / 2 + field.radius;
-    const region =
-      progress < -edge ? "approach" : progress > edge ? "exit" : "gate";
+    const rec = traces[i];
     remaining.push({
       id: u.id,
       x: u.x,
       y: u.y,
       toSlot,
-      region,
+      region: region(u),
       points: u.path.length,
+      ...(checks && { leg: leg(rec), lastMove: rec.lastMove ?? 0 }),
     });
+  }
+  if (checks) {
+    const completion = (key) =>
+      [true, false].map((east) => {
+        const times = traces
+          .filter((_, i) => units[i].id <= n === east)
+          .map((r) => r[key]);
+        return times.every(Number.isInteger) ? Math.max(...times) : null;
+      });
+    result.crossed = completion("crossed");
+    result.finished = completion("finished");
+    if (remaining.length) result.firstMissing = remaining[0];
   }
   result.missing = remaining.length;
   return { ...result, remaining };
@@ -177,12 +285,17 @@ const counts = () => ({
   invalid: 0,
 });
 
-export function gateSweep({ case: only, ticks } = {}) {
+export const gateSweep = (options) => sweep(standard, options);
+export const gateStress = (options) => sweep(stress, options);
+
+function sweep(cohort, { case: only, ticks } = {}) {
+  const { first, cohortSize, sha256 } = cohort;
+  const last = first + cohortSize - 1;
   if (
     only !== undefined &&
-    (!Number.isInteger(only) || only < 1 || only > cohortSize)
+    (!Number.isInteger(only) || only < first || only > last)
   )
-    throw Error("Case must be between 1 and " + cohortSize);
+    throw Error("Case must be between " + first + " and " + last);
   if (ticks !== undefined && (!Number.isSafeInteger(ticks) || ticks < 1))
     throw Error("Ticks must be a positive integer");
   const report = {
@@ -191,17 +304,34 @@ export function gateSweep({ case: only, ticks } = {}) {
     sha256,
     tickLimit: ticks ?? null,
     ...counts(),
-    bySize: {},
+    ...(cohort === stress
+      ? {
+          byKind: {},
+          checkpoints: {
+            tested: 0,
+            matched: 0,
+            frames: 0,
+            firstMismatch: null,
+          },
+        }
+      : { bySize: {} }),
     issues: [],
   };
   const arrivals = [];
-  for (const layout of layouts()) {
+  for (const layout of layouts(cohort)) {
     if (only && only !== layout.case) continue;
-    const outcome = simulate(layout, ticks ?? layout.budget);
+    const outcome = simulate(
+      layout,
+      ticks ?? layout.budget,
+      report.checkpoints,
+    );
     const { remaining, ...entry } = outcome;
     const clean =
       !entry.missing && !entry.reversals && !entry.overlap && !entry.invalid;
-    const group = (report.bySize[layout.n] ??= counts());
+    const group =
+      cohort === stress
+        ? (report.byKind[layout.kind] ??= counts())
+        : (report.bySize[layout.n] ??= counts());
     for (const row of [report, group]) {
       row.tested++;
       if (clean) row.clean++;
@@ -231,11 +361,12 @@ if (import.meta.main) {
   const { values } = parseArgs({
     options: {
       json: { type: "boolean" },
+      stress: { type: "boolean" },
       case: { type: "string" },
       ticks: { type: "string" },
     },
   });
-  const report = gateSweep({
+  const report = (values.stress ? gateStress : gateSweep)({
     case: values.case === undefined ? undefined : Number(values.case),
     ticks: values.ticks === undefined ? undefined : Number(values.ticks),
   });
@@ -249,7 +380,9 @@ if (import.meta.main) {
     else
       for (const r of report.issues)
         console.log(
-          `--case=${r.case} · seed ${r.seed} · ${r.n} per side · ${r.missing} missing · ` +
+          `${r.kind ? "--stress " : ""}--case=${r.case} · seed ${r.seed} · ` +
+            (r.kind ? `${r.kind} ${r.n} vs ${r.otherN}` : `${r.n} per side`) +
+            ` · ${r.missing} missing · ` +
             `${r.reversals} reversals · min separation ${r.minSeparation?.toFixed(5) ?? "n/a"}` +
             (r.invalid ? " · " + r.invalid.reason : ""),
         );
