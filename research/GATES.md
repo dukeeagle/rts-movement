@@ -58,7 +58,11 @@ The 20,011 actors in this set have one to four orders each. Each order count has
 
 For another 960 layouts, run `bun research/gate-sweep.mjs --columns --sample=4 --facing`. A positive sample number starts a separate random stream. For instance, sample 4 covers cases 54001 through 54960. Copy a case number into `--columns --case=54504 --facing` or open `Play.html?gate=54504&unit=17&tick=675`. Either command recovers the sample from the case number. Sample 0 always reads the frozen 480 rows. The ledger uses this frozen set so that adding samples cannot change its denominator.
 
-The ledger counts unfinished layouts and individual actors separately. The full parity run and the cross-repository dashboard reject unfinished paths, overlaps, invalid steps and restore mismatches. Both report rapid turns separately. The standalone sweep returns a nonzero exit code for any flag. A slow arrival can miss the time limit without being permanently stuck.
+The ledger counts late units and late layouts separately. Missing a deadline can mean the last unit is still walking. A stationary group needs a closer look. A run fails if a unit misses its slot, a pair overlaps, a step is invalid, a save diverges, or a unit repeatedly reverses or turns in place.
+
+The parity command also reruns 68 earlier failures from samples 1 through 8 at their original deadlines. These are regression cases. To test an unfamiliar crowd, pick a fresh sample number. For a useful comparison, keep the sample, tick limits and order of the units the same on both builds.
+
+In `Play.html?gate=57673&tick=330` two files meet at a narrow entrance. Watch the new arrivals wait until the file in front clears the turn. In `Play.html?gate=58102&unit=18&tick=496` a follower blocks the middle of a step that looks clear at both ends. In `Play.html?gate=58308&unit=19&tick=1252` a detour passes through a teammate’s assigned position.
 
 ## Repeated turns
 

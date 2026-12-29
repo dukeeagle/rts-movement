@@ -206,11 +206,13 @@ function tryPassage(
     let approach = Infinity,
       enter = Infinity,
       clear = 0,
+      tail = 0,
+      park = Infinity,
       speed = Infinity;
     for (const lane of lanes.values()) {
       if (lane[0].start[x] !== entry) continue;
       let arrival = 0;
-      for (const { unit, travel } of lane) {
+      for (const { unit, travel, exit, slot } of lane) {
         speed = Math.min(speed, unit.speed);
         approach = Math.min(
           approach,
@@ -218,11 +220,20 @@ function tryPassage(
         );
         enter = Math.min(enter, (direction * (entry - unit[x])) / unit.speed);
         arrival = Math.max(arrival, travel / unit.speed);
-        clear = Math.max(clear, arrival + (last - first) / unit.speed);
+        const crossing = arrival + (last - first) / unit.speed;
+        clear = Math.max(clear, crossing);
+        tail = Math.max(tail, arrival);
+        if (unit.path.at(-1) === slot)
+          park = Math.min(
+            park,
+            crossing +
+              distance(exit, slot) /
+                (slot.pace ?? slot.contactPace ?? unit.speed),
+          );
         arrival += d / Math.max(travel / arrival, unit.speed / 2);
       }
     }
-    return { approach, enter, clear, speed };
+    return { approach, enter, clear, speed, tail, park };
   };
 
   let limit = Infinity;
@@ -299,6 +310,14 @@ function tryPassage(
         : lead.start[x] === first
           ? times(last, -1, f)
           : times(first, 1, b);
+    // When both tails will already be inside, waiting for the last
+    // opponent to clear never closes a gap. Start recovering as soon
+    // as the first opposing rank parks across the approach.
+    const overlap =
+      opposite &&
+      parking &&
+      (lead.start[x] === first ? times(first, 1, b) : times(last, -1, f)).tail <
+        opposite.clear;
     let arrival = opening(lead);
     for (const { unit, end, start, exit, travel, slot } of lane) {
       // The gate has already staggered the files. Restore the mixed
@@ -319,6 +338,7 @@ function tryPassage(
       // close up at crossing speed so parked troops cannot cut it off.
       // Otherwise a compressed approach can recover part of the delay
       // over the transition from approach to passage speed.
+      const ordinary = Math.max(pace, speed / 2);
       const through =
         opposite &&
         parking &&
@@ -326,11 +346,14 @@ function tryPassage(
         arrival >= opposite.clear
           ? speed
           : recover ||
+              (overlap &&
+                opposite.speed > speed &&
+                arrival + spacing / ordinary >= opposite.park) ||
               (opposite &&
                 sides.size === 1 &&
                 arrival - travel / speed >= opposite.clear)
             ? (pace + speed) / 2
-            : Math.max(pace, speed / 2);
+            : ordinary;
       arrival += spacing / through;
     }
   }

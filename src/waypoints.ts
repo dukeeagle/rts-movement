@@ -7,8 +7,12 @@ export type Waypoint = Point & {
   /** An ordinary mixed-speed leg may regroup before a queued turn. */
   autoPace?: true;
   waitTicks?: number;
+  /** Teammate using this opening. Release a staged wait when it clears. */
+  waitFor?: number;
   /** One sidestep per final slot, even if the incoming actor stalls. */
   yielded?: true;
+  /** Held in place for a passing file, without stepping off its bend. */
+  heldEntry?: true;
   /** Group reservations own the pace and clearance of their entire leg. */
   march?: "ready" | "queued" | "reserved";
   /** Pace for a tight turn when contacts are enabled. */
@@ -33,6 +37,9 @@ export type Waypoint = Point & {
 // also leave the outgoing leg clear for every intermediate tick.
 export const grazing = 0.00001;
 export const cornerMargin = 0.015;
+
+export const sameCenter = (slot: Waypoint | undefined, at: Point) =>
+  slot?.destination?.x === at.x && slot.destination.y === at.y;
 
 export const endpoint = (p: Waypoint) => p.destination || p.routed;
 export const distance = (a: Point, b: Point) => length2D(a.x - b.x, a.y - b.y);

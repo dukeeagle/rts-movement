@@ -401,7 +401,7 @@ const trials = [
     async ({ page }) => {
       const ticks = await compareCrossings(
         page.context().browser(),
-        [50168, 54504],
+        [50168, 54504, 57673, 58102, 58308],
       );
       return `${ticks} ticks matched through both squads' last arrivals.`;
     },
@@ -444,6 +444,9 @@ const trials = [
           [50001, 1, 120],
           [50168, 3, 824],
           [54504, 17, 675],
+          [57673, 2, 330],
+          [58102, 18, 496],
+          [58308, 19, 1252],
         ];
         for (const [id, unit, tick] of examples) {
           const sweep =

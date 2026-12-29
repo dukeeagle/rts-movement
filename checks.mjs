@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { rooms, spawn } from "./demo/rooms.js";
-import { checkParkedRoute, checkRankTurns, checkTurnPacing } from "./rank-checks.mjs";
+import {
+  checkParkedRoute,
+  checkRankTurns,
+  checkTurnPacing,
+  checkSlotRelease,
+  checkFileYield,
+  checkDetour,
+} from "./rank-checks.mjs";
 import { marchChecks } from "./march-checks.mjs";
 
 // CI runs the built package. The dashboard runs these same assertions directly
@@ -154,8 +161,9 @@ export function movementChecks(api, check) {
       // Shots may graze a wall's outside face. Two adjoining walls
       // remove that face, even when the shot runs exactly along the seam.
       for (const vertical of [false, true]) {
-        const pt = (x, y) => vertical ? { x: y, y: x } : { x, y };
-        const left = pt(-2, 0), right = pt(2, 0);
+        const pt = (x, y) => (vertical ? { x: y, y: x } : { x, y });
+        const left = pt(-2, 0),
+          right = pt(2, 0);
         const block = (x, y) => ({ ...pt(x, y), w: 1, h: 1 });
         const base = block(0, -0.5);
         const field = (...other) => new Field(5, 5, [base, ...other]);
@@ -362,25 +370,45 @@ export function movementChecks(api, check) {
     () => checkTurnPacing(Field),
   );
   check(
+    "slotRelease",
+    "Formations",
+    "Resume a yielding unit when the opening clears and keep a stopped neighbor solid",
+    () => checkSlotRelease(Field),
+  );
+  check(
+    "fileYield",
+    "Routing",
+    "Save during a single-file turn and reach both orders without trapping the leader",
+    () => checkFileYield(Field),
+  );
+  check(
+    "landingDetour",
+    "Routing",
+    "Keep a detour when an arriving teammate briefly covers the next bend",
+    () => checkDetour(Field),
+  );
+  check(
     "singleFile",
     "Routing",
     "Distinguish a mandatory one-body passage from a bypass, a closed wall and a wider lane",
     () => {
       for (const swap of [false, true]) {
         function gap(width, span = 6) {
-          const walls = [-1,1].map(sign => {
-            const offset = sign * (span + width/2) / 2;
-            const length = span - width/2;
-            return swap ? {x:offset, y:0, w:length, h:1} : {x:0, y:offset, w:1, h:length};
+          const walls = [-1, 1].map((sign) => {
+            const offset = (sign * (span + width / 2)) / 2;
+            const length = span - width / 2;
+            return swap
+              ? { x: offset, y: 0, w: length, h: 1 }
+              : { x: 0, y: offset, w: 1, h: length };
           });
           return api.singleFilePassages(new Field(6,6,walls));
         }
-        const lane = gap(.7);
+        const lane = gap(0.7);
         assert.equal(lane.length, 1);
         assert.equal(lane[0].x, swap ? "y" : "x");
-        assert(Math.abs(lane[0].room - .2) < 1e-8);
-        assert.equal(gap(.4).length, 0);
-        assert.equal(gap(.7, 4).length, 0);
+        assert(Math.abs(lane[0].room - 0.2) < 1e-8);
+        assert.equal(gap(0.4).length, 0);
+        assert.equal(gap(0.7, 4).length, 0);
         assert.equal(gap(1).length, 0);
       }
       return "Eight geometries at the same unit radius";
@@ -956,7 +984,10 @@ export function movementChecks(api, check) {
       cross(6, 2, 0.4, 3.5, -0.3, 1.5, "block", -0.7, 0.8);
       cross(5, 1, 0.8, 3.5, 0, 2, "staggered", -0.7);
       checkRankTurns(Field);
-      return layouts + " layouts and 8 collision regressions · every unit finished within a step of its assigned slot";
+      return (
+        layouts +
+        " layouts and 8 collision regressions · every unit finished within a step of its assigned slot"
+      );
     },
   );
   check(

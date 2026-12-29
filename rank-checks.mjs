@@ -434,3 +434,181 @@ export function checkTurnPacing(Field) {
     });
   }
 }
+
+// Two files arrive together at the same opening in a parked rank.
+// The unit stepping out of the way must wait for that actual neighbor.
+export function checkSlotRelease(Field) {
+  const field = new Field(10, 10, []);
+  const units = [
+    [1.923, 2.58, 0.69, 0.69],
+    [1.923, 1.89, 0.69, 0],
+    [0.555, 0.851, 0, 0],
+    [-0.106, 0.896, -0.69, 0],
+    [0.584, 1.586, 0, 0.69],
+    [0, -0.69],
+    [-0.69, 0.69],
+    [-1.38, 0],
+    [-0.69, -0.69],
+  ].map(([x, y, sx, sy], i) => ({
+    id: 9 - i,
+    x,
+    y,
+    speed: 2.8,
+    heading: 0,
+    path:
+      sx === undefined
+        ? []
+        : [{ x: sx, y: sy, destination: { x: 0, y: -1.94 } }],
+  }));
+  const ends = units.map((a) => a.path[0] ?? { x: a.x, y: a.y });
+
+  const step = (actors) => field.step(actors, 1 / 60, true);
+  const clone = () => JSON.parse(JSON.stringify(units));
+  let waiting,
+    tick = 0;
+  while (!waiting && tick < 100) {
+    step(units);
+    tick++;
+    waiting = units.find((u) => u.path[0]?.waitFor !== undefined);
+  }
+  assert(waiting, "The congested rank never made room");
+  const blocker = waiting.path[0].waitFor;
+  const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  for (const change of ["absent", "stopped", "replace"]) {
+    const actors = clone().filter(
+      (a) => change !== "absent" || a.id !== blocker,
+    );
+    const actor = actors.find((a) => a.id === waiting.id);
+    if (change === "stopped") actors.find((a) => a.id === blocker).path = [];
+    if (change === "replace")
+      assert(field.order([actor], { x: 6, y: 6 }, "line"));
+    step(actors);
+    if (change === "stopped") {
+      // A stopped unit still occupies the gap.
+      assert.equal(distance(actor, waiting), 0);
+    } else {
+      assert(distance(actor, waiting) > 0, change + " left a stale wait");
+      assert.equal(actor.path[0].waitTicks, undefined);
+      assert.equal(actor.path[0].waitFor, undefined);
+    }
+  }
+  const restored = clone(),
+    resume = new Field(10, 10, []);
+  while (tick < 300 && units.some((a) => a.path.length)) {
+    step(units);
+    resume.step(restored, 1 / 60, true);
+    assert.deepEqual(restored, units);
+    tick++;
+  }
+  for (const [i, a] of units.entries()) {
+    assert(
+      !a.path.length && distance(a, ends[i]) < 1e-6,
+      "Stalled in the opening",
+    );
+  }
+}
+
+// The leader touches a post, with room to stand on the entry. The next
+// unit obstructs the middle of that step and is itself pressed from behind.
+export function checkFileYield(Field) {
+  const walls = [{ x: -1.115, y: 2.265, w: 1.7, h: 4 }];
+  const field = new Field(9, 9, walls);
+  const unit = (id, x, y, row) => ({
+    id,
+    x,
+    y,
+    heading: 0,
+    speed: 1.4,
+    path: [
+      { x: 0, y: 0, pace: 0.85 },
+      { x: -2.3, y: 0, pace: 1.4 },
+      { x: -5, y: row, contactPace: 1, destination: { x: -5, y: 0 } },
+    ],
+  });
+  const behind = (a, offset) => a.x + Math.sqrt(0.5 ** 2 - offset ** 2);
+  const lead = unit(3, -0.015, 0.15, 1.5);
+  const middle = unit(2, behind(lead, 0.015), 0.135, 0.8);
+  const tail = unit(1, behind(middle, 0.05), 0.085, -0.8);
+  const units = [tail, middle, lead];
+  const goals = units.map((u) => u.path.at(-1));
+  const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const destination = units.map((u, i) => ({ x: -7, y: goals[i].y }));
+  units.forEach((u, i) =>
+    assert(field.order([u], destination[i], "line", true)),
+  );
+  let saved, restored;
+  const arrived = new Set();
+  for (let i = 1; i < 800; i++) {
+    field.step(units, 1 / 60, true);
+    if (!saved && units.some((u) => u.path[0]?.waitTicks)) {
+      saved = JSON.parse(JSON.stringify(units));
+      restored = new Field(9, 9, walls);
+    } else if (saved) {
+      restored.step(saved, 1 / 60, true);
+      assert.deepEqual(saved, units);
+    }
+    for (const [j, u] of units.entries())
+      if (distance(u, goals[j]) <= u.speed / 60) arrived.add(j);
+    if (units.every((u) => !u.path.length)) {
+      assert(saved && arrived.size === 3);
+      units.forEach((u, j) =>
+        assert(distance(u, destination[j]) <= u.speed / 60),
+      );
+      return;
+    }
+  }
+  throw Error(
+    "The lead file never cleared the turn and reached its queued destination",
+  );
+}
+
+// An arriving unit briefly covers a teammate's detour. The assigned
+// slot leaves that bend clear but still blocks the direct approach.
+export function checkDetour(Field) {
+  const field = new Field(6, 6, []);
+  const slot = (x, contactPace) => ({
+    x,
+    y: 0,
+    contactPace,
+    destination: { x: 0, y: -1.94 },
+  });
+  const units = [
+    {
+      id: 1,
+      x: 0.9453,
+      y: -0.2537,
+      heading: -1.29,
+      speed: 1.4,
+      path: [slot(0, 1.4)],
+    },
+    {
+      id: 2,
+      x: 0.4964,
+      y: -0.0323,
+      heading: 1.44,
+      speed: 1.4,
+      path: [slot(0.69, 0.938)],
+    },
+    { id: 3, x: 1.3785, y: -0.0041, heading: -0.91, speed: 1.4, path: [] },
+  ];
+  let plans = 0,
+    ticks = 0;
+  while (ticks < 150 && units.some((a) => a.path.length)) {
+    const old = units[0].path.length;
+    field.step(units, 1 / 60, true);
+    if (units[0].path.length > old) plans++;
+    ticks++;
+  }
+  for (const [i, u] of units.entries()) {
+    const [x, y] = [
+      [0, 0],
+      [0.69, 0],
+      [1.3785, -0.0041],
+    ][i];
+    assert(
+      !u.path.length &&
+        Math.hypot(u.x - x, u.y - y) <= (i === 2 ? 0 : u.speed / 60),
+    );
+  }
+  assert(plans <= 1, `rebuilt the route ${plans - 1} times`);
+}
