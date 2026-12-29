@@ -860,6 +860,24 @@ export function movementChecks(api, check) {
         passers.map((u) => u.x),
         [1, -1],
       );
+
+      // Reduced from two opposing firing lines. The middle unit used to
+      // alternate sides of the same blocked sample six times in 12 ticks.
+      const three = [
+        [-0.5, -0.03, 0.11, -0.01],
+        [0, 0, -0.28, -0.03],
+        [0.5, 0.05, 0.44, 0.03],
+      ].map(([x, y, bx, by], id) => ({
+        id, x, y, heading: 0, speed: 3,
+        path: [{ x: bx, y: by }, { x: id ? -4 : 4, y: 0, routed: true, slip: 0 }],
+      }));
+      for (let tick = 0; tick < 12; tick++) {
+        lane.step(three, 1 / 60, true);
+        for (const a of three)
+          for (const b of three)
+            if (a.id < b.id) assert(Math.hypot(a.x - b.x, a.y - b.y) >= 0.499);
+      }
+      assert(Math.hypot(three[1].x, three[1].y) > lane.radius);
     },
   );
   check(

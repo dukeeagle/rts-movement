@@ -24,8 +24,8 @@ export type Agent = Point & {
     bypass?: Point;
     /** A wall bend was inserted before this pursuit sample after contact. */
     repairedBend?: Point;
-    /** Last short lateral step on this pursuit leg, for contact recovery. */
-    slip?: -1 | 1;
+    /** Previous sideways step. Zero opts a routed bend into tracking. */
+    slip?: -1 | 0 | 1;
     /** Preserve the current flank when a close approach has to detour. */
     pursuit?: "direct" | "detour";
   })[];
@@ -751,7 +751,7 @@ export class Field {
   // the entire walk, not just the endpoint, against the other bodies.
   straightApproach(
     a: Agent,
-    target: Agent,
+    target: Point & { id: number },
     reach: number,
     neighbors: readonly Agent[],
   ): Agent["path"] | undefined {
@@ -779,6 +779,27 @@ export class Field {
         return;
     }
     return [slot];
+  }
+  // Stay in the current file instead of crossing into a neighbor's.
+  // Project the circle of reach onto that file and check the walk to
+  // the near intersection, then sight back to the actual target.
+  fileApproach(
+    a: Agent,
+    target: Agent,
+    reach: number,
+    neighbors: readonly Agent[],
+  ): Agent["path"] | undefined {
+    const { id, x, y } = target;
+    const across = Math.abs(x - a.x) > Math.abs(y - a.y) ? "y" : "x";
+    const side = target[across] - a[across];
+    if (Math.abs(side) >= reach) return;
+    const path = this.straightApproach(
+      a,
+      { id, x, y, [across]: a[across] },
+      Math.sqrt(reach * reach - side * side),
+      neighbors,
+    );
+    if (path && this.clearLine(path[0], target)) return path;
   }
   // A full stride along a stationary neighbor may run into terrain.
   // Intersect that tangent segment with the circle of reach. The near
@@ -821,6 +842,97 @@ export class Field {
     if (!this.valid(slot) || !this.clearLine(slot, target)) return;
     const path = this.route(a, slot);
     if (path.length === 1) return path;
+  }
+  // A rear fighter trapped against terrain cannot sidestep outward.
+  // The front fighter must have a clear lane all the way to body contact.
+  closeFile(
+    a: Agent,
+    rear: Agent,
+    target: Agent,
+    step: number,
+    neighbors: readonly Agent[],
+  ): Agent["path"] | undefined {
+    const next = rear.path[0];
+    const diameter = 2 * this.radius;
+    const dx = rear.x - a.x,
+      dy = rear.y - a.y;
+    if (!next || rear.path.at(-1)?.pursuit !== "direct") return;
+    // If both files hug the same wall, closing straight ahead still
+    // leaves the follower directly behind the front rank.
+    const side =
+      Math.abs(next.x - rear.x) > Math.abs(next.y - rear.y) ? "y" : "x";
+    const outward = Math.sign(rear[side] - a[side]) * step;
+    if (
+      distance(a, rear) > diameter ||
+      dx * (next.x - rear.x) + dy * (next.y - rear.y) >= 0 ||
+      dx * (target.x - a.x) + dy * (target.y - a.y) >= 0 ||
+      !outward ||
+      this.valid({ x: rear.x, y: rear.y, [side]: rear[side] + outward }) ||
+      !this.valid({ x: a.x, y: a.y, [side]: a[side] + outward }) ||
+      !this.clearLine(rear, target) ||
+      neighbors.some(
+        (n) => n !== a && n !== rear && distance(n, rear) < diameter + step,
+      )
+    )
+      return;
+    return this.straightApproach(a, target, diameter, neighbors);
+  }
+  // A front fighter can block the last stride of an ally aiming at
+  // the same opponent. Step along the tangent to stay clear of the
+  // opponent, just far enough to uncover the ally's direct strike.
+  yieldStrike(
+    a: Agent,
+    rear: Agent,
+    target: Agent,
+    reach: number,
+    stride: number,
+    neighbors: readonly Agent[],
+  ): Waypoint | undefined {
+    const diameter = 2 * this.radius;
+    // At body contact we have no space left to advance. Keep
+    // an ordinary approach while a forward step is still possible.
+    if (
+      distance(a, target) > diameter * (1 + 1e-4) ||
+      rear.path.length !== 1 ||
+      rear.path[0].pursuit !== "direct" ||
+      neighbors.some(
+        (n) =>
+          n !== a &&
+          n !== rear &&
+          n !== target &&
+          distance(a, n) < diameter + stride,
+      )
+    )
+      return;
+    const strike = this.straightApproach(
+      rear,
+      target,
+      reach,
+      neighbors.filter((n) => n !== a),
+    )?.[0];
+    if (!strike || distance(strike, a) >= diameter) return;
+    const dx = a.x - target.x,
+      dy = a.y - target.y;
+    const radius = distance(a, target);
+    const lateral = (dx * (a.y - strike.y) - dy * (a.x - strike.x)) / radius;
+    if (!lateral) return;
+    // Intersect the tangent with the circle of clearance around the strike.
+    const missing = diameter * diameter - distance(a, strike) ** 2;
+    const walk =
+      missing / (Math.abs(lateral) + Math.sqrt(lateral * lateral + missing));
+    if (walk > stride) return;
+    const step = (Math.sign(lateral) * walk) / radius;
+    const slot: Waypoint = {
+      x: a.x - dy * step,
+      y: a.y + dx * step,
+      pursuit: "direct",
+    };
+    if (
+      this.valid(slot) &&
+      this.visible(a, slot) &&
+      this.clearLine(slot, target)
+    )
+      return slot;
   }
   // Two stationary files contest the same opening. If the trailing file
   // cannot step outward, make the smallest sideways adjustment that gives
@@ -872,6 +984,7 @@ export class Field {
     target: Agent,
     reach: number,
     neighbors: readonly Agent[],
+    acrossPost = false,
   ) {
     const angle = bearing(a.y - target.y, a.x - target.x);
     // When the front rank fills every usual contact slot, also try the
@@ -890,7 +1003,17 @@ export class Field {
           x: target.x + radius * cosine(theta),
           y: target.y + radius * sine(theta),
         };
-        if (!this.valid(p) || !this.visible(p, target)) continue;
+        if (!this.valid(p)) continue;
+        // A post can block a walk up to the target's center while
+        // leaving a legal strike from our side of the opening.
+        if (acrossPost) {
+          if (
+            this.visible(p, target) ||
+            !this.clearLine(p, target) ||
+            !this.visible(a, p)
+          )
+            continue;
+        } else if (!this.visible(p, target)) continue;
         if (
           neighbors.some(
             (b) => b !== a && b !== target && distance(b, p) < this.radius * 2,
@@ -901,6 +1024,7 @@ export class Field {
         if (route.length) return route;
       }
     }
+    if (acrossPost) return [];
     const goal: Waypoint = { x: target.x, y: target.y, pursuit: "direct" };
     return this.route(a, goal);
   }
@@ -940,17 +1064,22 @@ export class Field {
           gap >= diameter &&
           distance(other, incoming) >= diameter &&
           distance(start, goal) < 3 * diameter;
-        // At a parked body a short bend can lead mostly backwards.
-        // Keep that exit against a direct approach if cutting straight
-        // to our slot would immediately hit the same body. Two detours
-        // still need to pass each other.
+        // Keep a short exit from a parked body when a teammate crosses
+        // on a longer leg, as long as we are making progress. Two short
+        // turns still need to release one another.
         const bend = u.path[0];
         const dx = goal.x - start.x,
           dy = goal.y - start.y;
         const x = bend.x - start.x,
           y = bend.y - start.y;
+        const crossing =
+          same &&
+          towards !== incoming &&
+          distance(other, towards) > diameter &&
+          distance(start, towards) < distance(other, towards) &&
+          distance(u, bend) < distance(start, bend);
         const backing =
-          towards === incoming &&
+          (towards === incoming || crossing) &&
           !bend.pace &&
           !bend.contactPace &&
           !bend.march &&
@@ -961,10 +1090,10 @@ export class Field {
           distance(start, bend) < this.radius &&
           x * dx + y * dy < -Math.abs(x * dy - y * dx);
         if (close || passing || backing) {
-          const scale = Math.min(
-            1,
-            start.budget / (distance(start, goal) || 1),
-          );
+          // Check a crossing shortcut as far as the bend's radius.
+          // Against a direct approach only look one step ahead.
+          const check = crossing && backing ? this.radius : start.budget;
+          const scale = Math.min(1, check / (distance(start, goal) || 1));
           const step = { x: start.x + dx * scale, y: start.y + dy * scale };
           const blocks = (a: Agent) =>
             !a.path.length && distance(a, step) < diameter;
@@ -1526,7 +1655,27 @@ export class Field {
       );
       if (parked.length < 3) continue;
       const delay = this.remainingLength(a) / a.speed - left / b.speed;
-      if (delay > 0) seat.waitTicks = Math.ceil(delay / dt);
+      if (delay <= 0) continue;
+      seat.waitTicks = Math.ceil(delay / dt);
+      // The first sample can be underfoot. If waiting here blocks the
+      // outgoing bend, step a body length away before yielding there.
+      const turn = a.path[1];
+      const gap = distance(b, turn);
+      if (distance(a, bend) <= start.budget && gap < d && gap > 1e-7) {
+        const scale = d / gap;
+        const via = {
+          x: b.x + (b.x - turn.x) * scale,
+          y: b.y + (b.y - turn.y) * scale,
+        };
+        if (
+          this.valid(via) &&
+          this.visible(b, via) &&
+          this.visible(via, seat) &&
+          agents.every((p) => p === b || distance(p, via) >= d) &&
+          a.path.every((p) => distance(p, via) >= d)
+        )
+          b.path.unshift(via);
+      }
     }
   }
 
@@ -2293,17 +2442,24 @@ export class Field {
     // so after at most one extra pass per actor no pressure can remain.
     for (let pass = 0; pass < slides + brakes + agents.length; pass++) {
       const braking = pass >= slides;
-      if (!braking) {
+      if (pass <= slides) {
         // Drop backward impulses on automatic approaches. A stationary
         // front rank can otherwise send a pursuer backwards every other tick.
         for (let i = 0; i < agents.length; i++) {
           const a = agents[i],
             s = steps[i];
           if (!s.goal || s.order?.destination) continue;
+          // The final slide can add a reverse impulse at an occupied bend.
+          // Check it before braking resolves the remaining overlaps.
+          const sideways =
+            s.order?.slip &&
+            (!braking || !s.order.pursuit) &&
+            s.order.slip * lateralStep(s, a, d) < 0;
           if (
-            (s.order?.slip && s.order.slip * lateralStep(s, a, d) < 0) ||
-            (a.x - s.x) * (s.goal.x - s.x) + (a.y - s.y) * (s.goal.y - s.y) <
-              -1e-10
+            sideways ||
+            (!braking &&
+              (a.x - s.x) * (s.goal.x - s.x) + (a.y - s.y) * (s.goal.y - s.y) <
+                -1e-10)
           ) {
             a.x = s.x;
             a.y = s.y;
@@ -2759,7 +2915,7 @@ export class Field {
               // A sample inside the other body is unreachable. A fixed
               // sideways kick would oscillate across it every tick.
               const free = Math.max(0, distance(start.goal, other) - diameter);
-              if (!free && start.order?.pursuit) start.crowded = true;
+              if (!free) start.crowded = true;
               let slide =
                 sign *
                 (Math.abs(cross) < 1e-6 ? 1 : Math.sign(cross)) *
@@ -2773,10 +2929,10 @@ export class Field {
               if (both && order?.destination && incoming?.destination) {
                 const vx = order.x - start.x,
                   vy = order.y - start.y;
-                if (
-                  vx * (incoming.x - other.x) + vy * (incoming.y - other.y) <
-                  0
-                ) {
+                const wx = incoming.x - other.x,
+                  wy = incoming.y - other.y;
+                const opposition = -(vx * wx + vy * wy);
+                if (opposition > 0) {
                   const len = length2D(vx, vy);
                   // A stalled teammate can cover our own slot. The
                   // counterflow kick then flips on and off as the two
@@ -2784,7 +2940,21 @@ export class Field {
                   // when the slot is deep inside our footprint, or when
                   // repeated pressure squeezes both bodies over it.
                   const center = order.destination;
-                  let covered = false;
+                  // A follower can push us past the entry. When an
+                  // exiting fighter covers that bend, sidestepping away
+                  // from it every contact makes us walk back each time.
+                  // Let separation handle the crossing until it clears.
+                  const exit = u.path[1];
+                  let covered =
+                    !free &&
+                    !!start.goal.laneHalfWidth &&
+                    start.goal === u.path[0] &&
+                    !!exit?.pace &&
+                    peer.goal === incoming &&
+                    !!incoming.contactPace &&
+                    (start.x - start.goal.x) * (exit.x - start.goal.x) +
+                      (start.y - start.goal.y) * (exit.y - start.goal.y) >
+                      0;
                   if (
                     !free &&
                     start.goal === order &&
@@ -2829,9 +2999,37 @@ export class Field {
                     }
                   }
                   if (!covered) {
-                    dx += (vy / len) * budget;
-                    dy -= (vx / len) * budget;
-                    slide = 0;
+                    const remaining = length2D(wx, wy);
+                    // Three arriving teammates can trap each other near
+                    // adjacent slots. At a right angle the two approaches
+                    // alternate between a full sidestep and none. Blend
+                    // over the angular change possible in a single tick.
+                    const squeeze =
+                      start.goal === order &&
+                      peer.goal === incoming &&
+                      center.x === incoming.destination.x &&
+                      center.y === incoming.destination.y &&
+                      (len < this.radius || remaining < this.radius) &&
+                      distance(order, incoming) < 2 * diameter &&
+                      agents.some((n) => {
+                        if (n === u || n === other) return false;
+                        const goal = n.path.at(-1)?.destination;
+                        return (
+                          goal?.x === center.x &&
+                          goal.y === center.y &&
+                          distance(n, start) < diameter + budget &&
+                          distance(n, peer) < diameter + peer.budget
+                        );
+                      });
+                    const share = squeeze
+                      ? Math.min(
+                          1,
+                          opposition / (len * peer.budget + remaining * budget),
+                        )
+                      : 1;
+                    dx += (vy / len) * budget * share;
+                    dy -= (vx / len) * budget * share;
+                    slide *= 1 - share;
                   }
                 }
               }
@@ -2922,9 +3120,9 @@ export class Field {
           distance(s, a) <= Math.min(facingTolerance, s.budget / 2)
         )
           a.heading = s.heading;
-        if (s.order?.pursuit) {
+        if (s.order?.pursuit || s.order?.slip !== undefined) {
           const side = lateralStep(s, a, diameter);
-          if (side) s.order.slip = side;
+          if (side || !s.order.pursuit) s.order.slip = side;
           else if (s.order.slip) delete s.order.slip;
         }
         // A contact can brake us before we actually reach a curve sample.

@@ -418,10 +418,17 @@ const trials = [
           [40050, 33, 1855],
           [40035, 25, 498],
           [30053, 38, 1100],
+          [40010, 46, 805],
+          [40013, 33, 1185],
+          [40024, 27, 1557],
+          [30095, 5, 900],
+          [30125, 22, 530],
         ]) {
-          const { replay } = (id < 40000 ? gateStress : gateTurns)({ case: id });
+          const { replay, facing } = (id < 40000 ? gateStress : gateTurns)({ case: id, facing: true });
+          if ([40024, 30095, 30125].includes(id))
+            assert.equal(facing.windows, 0, "Repeated turns during a detour " + id);
           assert.equal(replay.missing, 0, "Unfinished crossing " + id);
-          if ([40002, 40011, 40032, 40068].includes(id))
+          if ([40002, 40010, 40011, 40013, 40032, 40068].includes(id))
             assert.equal(replay.reversals, 0, "Reversals at a covered slot " + id);
           const url = new URL("Play.html", import.meta.url);
           url.search = new URLSearchParams({ gate: id, unit, tick }).toString();
