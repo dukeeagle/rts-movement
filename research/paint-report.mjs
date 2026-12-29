@@ -1,7 +1,8 @@
 // Offline, aggregate-only audit of two completed paint-v3 receipt directories.
 // bun research/paint-report.mjs FIRST SECOND > summary.json
 // bun research/paint-report.mjs --smoke DIR [--file PATH]   # single-run audit only
-// --diagnostic permits a measured end-marker miss to be summarized, still exiting 1.
+// --diagnostic summarizes measured marker misses and wide clock brackets.
+// The run remains failed and the CLI still exits 1.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -36,6 +37,9 @@ function schedule({blocks,rounds,rooms}) {
   return plan;
 }
 
+const bracket=t=>t.until-t.now;
+const wideClock=r=>bracket(r.observed.start)>.5 || bracket(r.observed.end)>.5;
+
 function auditRow(r, device, nav, directory, view, scenarios) {
   const {observed:o,selected:s,work:w,clock:c,n,scenario,paused}=r;
   const {start,end,events,hud,raf}=o;
@@ -57,7 +61,7 @@ function auditRow(r, device, nav, directory, view, scenarios) {
     nav>0 && device.origin>0 && device.loadEnd>0 && c.nav===nav && c.afterNav===nav && c.cleanupNav===nav &&
     c.loadErrorMs===(device.loadStamp-nav)*1000-device.loadEnd && Math.abs(c.loadErrorMs)<=.5 &&
     stamps.every(t=>t.origin===device.origin && finite(t.now,t.until,t.wall) &&
-      t.until>=t.now && t.until-t.now<=.5) && Math.abs(skew[0]-skew[1])<=2 &&
+      t.now>0 && t.wall>0 && t.until>=t.now) && Math.abs(skew[0]-skew[1])<=2 &&
     c.before<=start.now+.2 && end.now<=c.after+.2 && c.after<=c.cleanup,"Clock anchors");
   const move="pointermove",down="pointerdown",up="pointerup";
   same(events.map(e=>[e.type,e.button,e.buttons,e.x,e.y]),[
@@ -196,7 +200,13 @@ function byRoom(rows,n) {
   }
   // Include scoring, PNG writes and room reset. Drop the unmatched interval
   // at the room boundary, as there is no like-for-like successor for it.
-  const next=new Map(measured.slice(0,-1).map((r,i)=>[r,measured[i+1].clock.before-r.clock.before]));
+  // A successor's CDP before counter precedes its document stamp and is
+  // validated separately. Never join across a discarded trial.
+  const next=new Map();
+  for(let i=0;i+1<measured.length;i++){
+    const r=measured[i];
+    if(!wideClock(r))next.set(r,measured[i+1].clock.before-r.clock.before);
+  }
   const cycles=pairs.filter(([a,b])=>next.has(a)&&next.has(b));
   if(cycles.length)paired.startToNext={pairs:cycles.length,on:spread(cycles.map(([a])=>next.get(a))),
     off:spread(cycles.map(([,b])=>next.get(b))),delta:spread(cycles.map(([a,b])=>next.get(a)-next.get(b)))};
@@ -205,27 +215,36 @@ function byRoom(rows,n) {
     timed[k]={swap:spread(films.map(r=>r.visible[k].ms)),
       window:spread(films.map(r=>r.visible[k].sampleWindowMs))};
   // Show stalls even when a late final read missed the transient marker.
+  const clockFailures=measured.filter(wideClock);
+  const stable=measured.filter(r=>!wideClock(r));
+  const captures=stable.filter(r=>r.capture);
   const worst=xs=>round(Math.max(...xs));
   const worstIncludingFlags={
-    releaseToEnd:worst(measured.map(r=>r.observed.end.now-r.observed.events.at(-1).time)),
-    setup:worst(measured.map(r=>phases(r).setup)),
-    gesture:worst(measured.map(r=>phases(r).gesture)),
-    tail:worst(measured.map(r=>phases(r).tail)),
-    elapsed:worst(measured.map(r=>phases(r).elapsed)),
-    rendererTask:worst(measured.map(r=>phases(r).rendererTask)),
+    releaseToEnd:worst(stable.map(r=>r.observed.end.now-r.observed.events.at(-1).time)),
+    setup:worst(stable.map(r=>phases(r).setup)),
+    gesture:worst(stable.map(r=>phases(r).gesture)),
+    tail:worst(stable.map(r=>phases(r).tail)),
+    elapsed:worst(stable.map(r=>phases(r).elapsed)),
+    rendererTask:worst(stable.map(r=>phases(r).rendererTask)),
     startToNext:worst([...next.values()]),
-    callbackGap:worst(measured.flatMap(r=>gaps(r.observed.raf))),
-    swapGap:worst(on.flatMap(r=>gaps(r.raw.map(f=>f.at)))),
-    delivery:worst(on.flatMap(r=>r.raw.map(f=>f.deliveryMs))),
+    callbackGap:worst(stable.flatMap(r=>gaps(r.observed.raf))),
+    swapGap:worst(captures.flatMap(r=>gaps(r.raw.map(f=>f.at)))),
+    delivery:worst(captures.flatMap(r=>r.raw.map(f=>f.deliveryMs))),
   };
-  const failed=measured.filter(r=>r.issues.length);
+  const failed=stable.filter(r=>r.observed.ink<12);
   const failedFilms=failed.filter(r=>r.capture);
-  return {units:n,pairs:film.length,excludedPairs:on.length-film.length,
+  return {units:n,attemptedPairs:on.length,pairs:film.length,excludedPairs:on.length-film.length,
+    scoredCaptures:on.filter(r=>!r.issues.length).length,
+    scoredControls:controls.filter(r=>!r.issues.length).length,
+    ...(clockFailures.length && {clockBracketFailures:{n:clockFailures.length,
+      captured:clockFailures.filter(r=>r.capture).length,limitMs:.5,
+      maxStartMs:worst(clockFailures.map(r=>bracket(r.observed.start))),
+      maxEndMs:worst(clockFailures.map(r=>bracket(r.observed.end)))}}),
     worstIncludingFlags,
     longIntervalsIncludingFlags:{
-      measured:measured.length,
-      releaseToEndAtLeast600ms:measured.filter(r=>r.observed.end.now-r.observed.events.at(-1).time>=600).length,
-      tailAtLeast300ms:measured.filter(r=>phases(r).tail>=300).length,
+      measured:stable.length,
+      releaseToEndAtLeast600ms:stable.filter(r=>r.observed.end.now-r.observed.events.at(-1).time>=600).length,
+      tailAtLeast300ms:stable.filter(r=>phases(r).tail>=300).length,
     },
     ...(failed.length && {terminalMarkerMisses:{n:failed.length,captured:failedFilms.length,
       ...(failedFilms.length && {ack:spread(failedFilms.map(r=>r.visible.acknowledgement.ms)),
@@ -268,9 +287,13 @@ function verify(directory,smoke,diagnostic,hashes) {
     const step=plan[i];
     try {
       for(const k of Object.keys(step))same(row[k],step[k],"Schedule");
-      const missing=row.observed.ink<12;
-      same(row.issues,missing?["No destination marker at the end of the sample"]:[],"Issue list");
-      check(!missing || diagnostic&&row.kind==="measured","Flagged sample");
+      // Reproduce the scorer's failures from the observations, in order.
+      // A wide bracket does not excuse a second fault in the clocks or counters.
+      const issues=[];
+      if(row.observed.ink<12)issues.push("No destination marker at the end of the sample");
+      if(wideClock(row))issues.push("Navigation and document clocks disagree");
+      same(row.issues,issues,"Issue list");
+      check(!issues.length || diagnostic&&row.kind==="measured","Flagged sample");
       check(!row.aborted && row.clock.before>=last,"Trial order");
       auditRow(row,d,rows[0].clock.nav,directory,view,scenarios);
       last=row.clock.cleanup;
@@ -281,9 +304,9 @@ function verify(directory,smoke,diagnostic,hashes) {
   same(r.results,rooms.map(n=>summary(rows,n)),"Receipt totals");
   const runSeconds=(Date.parse(r.finished)-Date.parse(r.started))/1000;
   check(runSeconds>0 && runSeconds*1000+100>=last-rows[0].clock.before,"Run duration");
-  const captured=rows.filter(x=>x.capture),swaps=captured.flatMap(x=>x.raw);
+  const captured=rows.filter(x=>x.capture&&!wideClock(x)),swaps=captured.flatMap(x=>x.raw);
   const protocol=[view,r.priority,r.playwright,d.browser,d.stage,d.map];
-  return {protocol,runtime:r.runtime,result:{model:r.cpu,runSeconds,trials:rows.length,flagged:failed.length,
+  return {protocol,runtime:r.runtime,result:{model:r.cpu,runSeconds,trials:rows.length,scored:rows.length-failed.length,flagged:failed.length,
     warmups:rooms.length,pausedControls:rooms.length,
     clocks:{frames:swaps.length,loadError:round(rows[0].clock.loadErrorMs),
       maxFrameDrift:round(Math.max(...captured.map(x=>x.clockDriftMs))),
@@ -303,9 +326,9 @@ export function paintReport(directories,{smoke=false,diagnostic=false,file=new U
   const flagged=devices.some(d=>d.flagged);
   return {schema:"rts-movement/paint-report-v3",smoke,flagged,view:runs[0].protocol[0],...hashes,
     ...(!smoke && {matchingRuntime:runs[0].runtime===runs[1].runtime}),
-    units:"Milliseconds unless marked. Arrays give mean, median, nearest-rank p95 and maximum. Delta is capture on minus off for matched block and round. Exclude both arms of flagged pairs.",
+    units:"Milliseconds unless marked. Arrays give mean, median, nearest-rank p95 and maximum. Delta is capture on minus off for matched block and round. Timings and costs use complete pairs only. Exclude both arms of flagged pairs.",
     scope:"Automated pointer event to first threshold-positive sampled Chrome swap. No hardware input, display response, final arrival, physical refresh loss or build comparison.",
-    worst:"Long interval counts use 2x and 1x the deliberate 300ms post-order wait as diagnostic thresholds. Each room maximum includes all measured trials, even flagged ones. Callback and sampled swap gaps are within trial only. Start to next excludes room boundaries.",
+    worst:"Long interval counts use 2x and 1x the deliberate 300ms post-order wait as diagnostic thresholds. Maxima and long intervals include measured trials with valid clocks, including marker misses. Callback and sampled swap gaps are within trial only. Start to next excludes room boundaries.",
     cost:"Elapsed spans pre-capture metrics to post-stop cleanup. Setup, gesture and tail partition elapsed. Start to next includes host scoring and reset within room. Renderer task includes cleanup. Script is a subset through sample end. Whole-process CPU and GPU costs are unknown.",
     limits:"Power mode, background load and physical device separation require independent verification. Uncaptured trials measure observer effects on callbacks and work only. Only selected PNGs survive, so missing swaps and full reference-image changes cannot be audited.",
     devices};
