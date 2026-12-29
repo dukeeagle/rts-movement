@@ -914,16 +914,21 @@ export class Field {
       if (distance(a, b) >= d + Math.min(step, d / 100)) return false;
       if (!b.path.length) return true;
       const other = b.path[0];
+      if (a.path.length === 1) return false;
+      // Let a neighbor finish its arrival if we're standing on its slot.
+      if (b.path.length === 1)
+        return !!other.routed && distance(b, other) < d && distance(a, other) < d;
       return (
         a.id > b.id &&
-        a.path.length > 1 &&
-        b.path.length > 1 &&
-        distance(a, head) < d &&
-        distance(b, other) < d &&
-        distance(head, other) < d &&
         (head.x - a.x) * (other.x - b.x) +
           (head.y - a.y) * (other.y - b.y) <
-          0
+          0 &&
+        // The next bend can already be under us even if our own next
+        // sample lies much farther down the path.
+        (distance(a, other) < d ||
+          (distance(a, head) < d &&
+            distance(b, other) < d &&
+            distance(head, other) < d))
       );
     });
     if (!blockers.length) {

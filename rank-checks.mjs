@@ -195,6 +195,26 @@ function checkContactRecovery(Field) {
   assert(line.every(u => !u.path.length));
   assert.deepEqual([post.x, post.y], [1.1, 1.304]);
 
+  // Room at both destinations, but only one traveler can take the
+  // occupied bend. Restoring during the wait must preserve who yields.
+  for (const [field, pair, goals] of [
+    [yard,
+      [unit(1, 0.0183, 0.9301), unit(2, 0.3084, 1.3375)],
+      [{ x: 0.7405, y: -1.5484 }, { x: 0.165, y: 1.11, routed: true }]],
+    [new Field(9, 9, [{ x: 0, y: 0, w: 0.58, h: 1.95 }]),
+      [unit(1, 0.1747, 1.2251, 1.25), unit(2, 0.6431, 1.4006, 1.25)],
+      [{ x: 4.155, y: -1.935 }, { x: -2.58, y: -1.9 }]],
+  ]) {
+    for (const [i, u] of pair.entries()) u.path = field.route(u, goals[i]);
+    run(field, pair, 6);
+    const resumed = JSON.parse(JSON.stringify(pair));
+    run(field, pair, 534);
+    run(field, resumed, 534);
+    assert.deepEqual(pair, resumed);
+    for (const [i, u] of pair.entries())
+      assert.deepEqual([u.x, u.y, u.path], [goals[i].x, goals[i].y, []]);
+  }
+
   // The ordinary corner margin is wider than this alley's spare clearance.
   // Reducing the gap below one body width really does close the exit.
   for (const width of [0.5002, 0.49]) {
