@@ -396,7 +396,8 @@ const trials = [
     "Routing",
     "Follow a trapped rider, rewind to the same pose and watch both squads finish",
     async ({ page }) => {
-      // With the old sidestep and final approach these both timed out.
+      // The first four crossings stranded soldiers outside their slots.
+      // On the last two, the approaching files kept changing direction.
       // Compare the actual bundle with the checked-in movement implementation.
       const viewer = await page
         .context()
@@ -407,9 +408,15 @@ const trials = [
         for (const [id, unit, tick] of [
           [40051, 37, 944],
           [40002, 42, 899],
+          [40008, 33, 805],
+          [40006, 22, 770],
+          [40011, 44, 1248],
+          [40068, 26, 1355],
         ]) {
           const { replay } = gateTurns({ case: id });
           assert.equal(replay.missing, 0, "Unfinished crossing " + id);
+          if (id === 40011 || id === 40068)
+            assert.equal(replay.reversals, 0, "Reversals at a covered slot " + id);
           const url = new URL("Play.html", import.meta.url);
           url.search = new URLSearchParams({ gate: id, unit, tick }).toString();
           await viewer.goto(url.href);
@@ -446,7 +453,7 @@ const trials = [
             "Seeking back changed the displayed pose",
           );
         }
-        return "Cases 40051 and 40002. Both arrival ticks matched the CLI and both marked frames reproduced pixel for pixel.";
+        return "Six crossings. Arrival ticks matched the CLI and marked frames reproduced pixel for pixel. Neither covered slot caused a reversal.";
       } finally {
         await viewer.close();
       }

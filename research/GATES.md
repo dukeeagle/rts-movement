@@ -58,6 +58,8 @@ The report counts qualifying end ticks. Consecutive windows can overlap. `underT
 
 ## Watch a crossing
 
+Cases 40008 and 40006 each used to leave two soldiers outside their assigned positions. The final approach checks whether arriving soldiers would seal both open slots against a ring of parked neighbors. The nearer pair can use the opening first. The browser check now steps through both cases, scrubs to the last arrival and returns to the marked frame.
+
 Open `Play.html?gate=40051&unit=37&tick=944` in the built movement demo. The dashboard links to the first flagged turn, reversal or last step of an unfinished unit. The viewer runs the current movement build using the same starting ranks, orders and time limit as the diagnostic. A saved report may describe an older build.
 
 - Use 1–1256 for standard gates, 30001–30180 for varied approaches or 40001–40072 for queued turns. Omit the unit for an overview.

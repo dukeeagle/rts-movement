@@ -713,6 +713,40 @@ export class Field {
     });
     return true;
   }
+  // When the direct line reopens, the last point at reach may fit
+  // even though a deeper approach would touch the front rank. Check
+  // the entire walk, not just the endpoint, against the other bodies.
+  straightApproach(
+    a: Agent,
+    target: Agent,
+    reach: number,
+    neighbors: readonly Agent[],
+  ): Agent["path"] | undefined {
+    const d = distance(a, target);
+    if (reach < this.radius * 2 || d <= reach) return;
+    const dx = (target.x - a.x) / d,
+      dy = (target.y - a.y) / d;
+    const walk = d - reach;
+    const slot: Waypoint = {
+      x: a.x + dx * walk,
+      y: a.y + dy * walk,
+      pursuit: "direct",
+    };
+    if (!this.valid(slot) || !this.visible(a, slot) || !this.clearLine(slot, target))
+      return;
+    for (const n of neighbors) {
+      if (n === a || n.id === target.id) continue;
+      const x = n.x - a.x,
+        y = n.y - a.y;
+      const along = Math.min(walk, x * dx + y * dy);
+      if (
+        along > 0 &&
+        length2D(x - dx * along, y - dy * along) < this.radius * 2
+      )
+        return;
+    }
+    return [slot];
+  }
   // Close pursuit targets a reachable spot on the near side of the target.
   // A blocked approach can fan out to either flank without moving the front rank.
   approach(
@@ -892,6 +926,19 @@ export class Field {
   private enclosedSlot(slot: Point, ring: Point[]) {
     const reach = 4 * this.radius;
     if (ring.length < 3) return false;
+    // A ring entirely on one side cannot enclose a slot.
+    let left = false,
+      right = false,
+      above = false,
+      below = false;
+    for (const p of ring) {
+      if (p.x < slot.x) left = true;
+      if (p.x > slot.x) right = true;
+      if (p.y < slot.y) above = true;
+      if (p.y > slot.y) below = true;
+      if (left && right && above && below) break;
+    }
+    if (!(left && right && above && below)) return false;
     const angle = (p: Point) => bearing(p.y - slot.y, p.x - slot.x);
     ring.sort((a, b) => angle(a) - angle(b));
     return ring.every((a, i) => {
@@ -906,7 +953,13 @@ export class Field {
   // A final rank can permanently close a ring around an empty slot.
   // Wait before closing the last gap, even if the incoming unit
   // has a straight final leg with no intermediate sample at this seat.
-  private leaveOpening(u: Agent, seat: Waypoint, agents: Agent[], dt: number) {
+  private leaveOpening(
+    u: Agent,
+    seat: Waypoint,
+    agents: Agent[],
+    dt: number,
+    resting: Agent[],
+  ) {
     const center = seat.destination,
       d = 2 * this.radius;
     if (
@@ -919,6 +972,114 @@ export class Field {
       dt <= 0
     )
       return;
+    const remaining = distance(u, seat);
+    const near = remaining <= 2 * d;
+    if (
+      !near &&
+      (remaining <= 3 * d || this.remainingLength(u) > remaining + d)
+    )
+      return;
+    // A closing slot must connect to parked bodies on either side.
+    // Only bodies within three links of the slot can enter a ring.
+    const local: Agent[] = [];
+    let sides = 0;
+    for (const v of resting) {
+      if (
+        v.path.length ||
+        Math.abs(v.x - seat.x) >= 6 * d ||
+        Math.abs(v.y - seat.y) >= 6 * d
+      )
+        continue;
+      local.push(v);
+      if (distance(v, seat) < 2 * d) sides++;
+    }
+    if (local.length < 3) return;
+    if (!near || (u.path.length === 1 && remaining > d)) {
+      // Two adjacent vacant slots can leave one another's rings open
+      // even as the next arrival seals them both. On a nearly straight
+      // approach, give the closer pair time to use the last opening
+      // before any of the three enters final contact recovery.
+      if (!near && sides < 2) return;
+      const pending: Agent[] = [];
+      if (sides >= 2)
+        for (const v of agents) {
+          // An eligible closing pair spans two links from this seat,
+          // with at most six diameters of remaining approach.
+          if (
+            !v.path.length ||
+            v === u ||
+            !v.speed ||
+            Math.abs(v.x - seat.x) > 10 * d ||
+            Math.abs(v.y - seat.y) > 10 * d
+          )
+            continue;
+          // Don't pin another unit to its bend while waiting.
+          if (!near && v.path.length > 1 && distance(v, u) < d + v.speed * dt)
+            return;
+          const q = v.path[v.path.length - 1];
+          if (
+            (!near && v.path[0].waitTicks) ||
+            q.destination?.x !== center.x ||
+            q.destination.y !== center.y ||
+            q.pace ||
+            q.contactPace ||
+            q.march ||
+            distance(q, seat) >= 4 * d
+          )
+            continue;
+          const gap = distance(v, q);
+          if (
+            (near ? gap <= 6 * d : gap > 3 * d && gap < remaining) &&
+            v.path.find(endpoint) === q
+          )
+            pending.push(v);
+        }
+      for (const a of pending) {
+        const p = a.path.at(-1)!;
+        if (distance(p, seat) >= 2 * d) continue;
+        // On a short final leg the first arrival can occupy our slot
+        // while yielding to an incoming detour. Keep the exit clear
+        // for both when the detour reaches contact or the first waits.
+        if (
+          near &&
+          (a.path.length > 1 ||
+            distance(a, p) > 2 * d ||
+            distance(a, seat) >= d)
+        )
+          continue;
+        for (const b of pending) {
+          const q = b.path.at(-1)!;
+          if (a === b || distance(p, q) >= 2 * d) continue;
+          if (
+            near &&
+            (distance(q, seat) < 2 * d ||
+              distance(b, q) < 2 * d ||
+              b.path[0].waitTicks ||
+              (!p.waitTicks &&
+                (b.path.length === 1 || distance(b, u) > d + b.speed * dt)))
+          )
+            continue;
+          const mid = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 };
+          const ring = local.filter(
+            (v) => distance(p, v) < 2 * d || distance(q, v) < 2 * d,
+          );
+          if (
+            ring.length < 3 ||
+            this.enclosedSlot(mid, ring) ||
+            !this.enclosedSlot(mid, [...ring, seat])
+          )
+            continue;
+          // As below, each turn needs a body of clearance on each side.
+          const clearance = near ? 2 * d : 0;
+          const delay =
+            (this.remainingLength(a) + clearance) / a.speed +
+            (this.remainingLength(b) + clearance) / b.speed;
+          u.path[0].waitTicks = Math.ceil(delay / dt);
+          return;
+        }
+      }
+      if (!near) return;
+    }
     for (const a of agents) {
       if (a === u || !a.speed || !a.path.length || a.path[0].waitTicks)
         continue;
@@ -943,9 +1104,7 @@ export class Field {
             (a.x - u.x) * (order.x - u.x) + (a.y - u.y) * (order.y - u.y) >= 0)
       )
         continue;
-      const parked = agents.filter(
-        (p) => !p.path.length && distance(p, order) < 2 * d,
-      );
+      const parked = local.filter((p) => distance(p, order) < 2 * d);
       if (parked.length < 3 || this.enclosedSlot(order, parked)) continue;
       const length = this.remainingLength(a);
       const joint = !this.enclosedSlot(order, [...parked, seat]);
@@ -2189,10 +2348,13 @@ export class Field {
       const diameter = 2 * this.radius;
       // The same set of pairs bounds every contact pass, including slides.
       const pairs: Contact[] = [];
+      // Without three resting bodies no opening can form a closed ring.
+      const resting: Agent[] = [];
       for (let i = 0; i < agents.length; i++) {
         const start = before[i],
           a = agents[i];
         start.budget = limits?.get(a) ?? start.budget;
+        if (!a.path.length) resting.push(a);
         start.order = a.path.find(endpoint);
       }
       for (let i = 0; i < agents.length; i++)
@@ -2293,20 +2455,51 @@ export class Field {
                   // approaches cross a right angle. Rely on separation
                   // when the slot is deep inside our footprint, or when
                   // repeated pressure squeezes both bodies over it.
-                  const covered =
+                  const center = order.destination;
+                  let covered = false;
+                  if (
                     !free &&
-                    incoming.blockedTicks &&
                     start.goal === order &&
-                    order.destination.x === incoming.destination.x &&
-                    order.destination.y === incoming.destination.y &&
+                    center.x === incoming.destination.x &&
+                    center.y === incoming.destination.y &&
                     len < this.radius &&
-                    // Leave the normal sidestep if we crowd their slot,
-                    // or a third body could fit between both slots.
-                    distance(start, incoming) > diameter + this.radius &&
-                    distance(order, incoming) < 2 * diameter &&
-                    (len + budget + peer.budget < this.radius ||
-                      (incoming.blockedTicks > 1 &&
-                        len + distance(order, other) < diameter));
+                    distance(start, incoming) > diameter + this.radius
+                  ) {
+                    const span = distance(order, incoming);
+                    const deep = len + budget + peer.budget < this.radius;
+                    const squeezed = len + distance(order, other) < diameter;
+                    if (span < 2 * diameter) {
+                      covered =
+                        !!incoming.blockedTicks &&
+                        (deep || (incoming.blockedTicks > 1 && squeezed));
+                    } else if (
+                      span > 2 * diameter &&
+                      deep &&
+                      squeezed &&
+                      order === u.path.at(-1) &&
+                      distance(start, incoming) > span
+                    ) {
+                      // Farther files can also cover the final slot.
+                      // If the passing file is moving, require both a
+                      // stalled neighbor over the slot and a body
+                      // blocking retreat before giving up the sidestep.
+                      covered =
+                        !!incoming.blockedTicks ||
+                        (before.some(
+                          (b) =>
+                            b !== start &&
+                            b.order?.blockedTicks &&
+                            b.order.destination?.x === center.x &&
+                            b.order.destination.y === center.y &&
+                            distance(b, order) < diameter,
+                        ) &&
+                          before.some(
+                            (b) =>
+                              (b.x - start.x) * vx + (b.y - start.y) * vy < 0 &&
+                              distance(b, start) < diameter + budget,
+                          ));
+                    }
+                  }
                   if (!covered) {
                     dx += (vy / len) * budget;
                     dy -= (vx / len) * budget;
@@ -2492,9 +2685,10 @@ export class Field {
           s.goal &&
           s.order?.destination &&
           a.path.at(-1) === s.order &&
-          distance(a, s.order) <= 2 * diameter
+          resting.length >= 3 &&
+          distance(a, s.order) <= 6 * diameter
         )
-          this.leaveOpening(a, s.order, agents, dt);
+          this.leaveOpening(a, s.order, agents, dt, resting);
         if (s.goal) this.repairBend(a, agents);
       }
       return;

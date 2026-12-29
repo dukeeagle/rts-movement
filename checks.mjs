@@ -912,6 +912,27 @@ export function movementChecks(api, check) {
     },
   );
   check(
+    "straight-approach",
+    "Routing",
+    "Step into reach only when the whole path clears the wall and front rank",
+    () => {
+      const f = new Field(6, 6, [{ x: 2, y: 0, w: 0.5, h: 2 }]);
+      const a = { id: 1, x: -2, y: 0 }, target = { id: 2, x: 1, y: 0 };
+      const blocker = { id: 3, x: -1, y: 0.499 };
+      const ranks = [a, target, blocker];
+      assert.equal(f.straightApproach(a, target, 1, ranks), undefined);
+      blocker.y = 0.5;
+      assert.deepEqual(f.straightApproach(a, target, 1, ranks), [
+        { x: 0, y: 0, pursuit: "direct" },
+      ]);
+      assert.equal(f.straightApproach(a, target, 0.49, ranks), undefined);
+      target.x = 4;
+      // The wall can block either the approach or the line to the target.
+      assert.equal(f.straightApproach(a, target, 1, ranks), undefined);
+      assert.equal(f.straightApproach(a, target, 3, ranks), undefined);
+    },
+  );
+  check(
     "occupied-corner",
     "Routing",
     "Detour around a stationary unit in a narrow gap and keep both orders",
